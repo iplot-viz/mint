@@ -115,6 +115,8 @@ def _escape(text: str) -> str:
 SHORTCUT_DESCRIPTIONS = {
     "Ctrl+C": "Copy the current selection from the variable table to the clipboard",
     "Ctrl+V": "Paste from the clipboard into the variable table",
+    "Ctrl+Y": "Redo the last edit of the variable table undone, while working in the table",
+    "Ctrl+Z": "Undo the last edit of the variable table, while working in the table",
     "F1": "Open the user manual at the section relevant to the focused area",
     "Standard: Find": "Open the search box in the user manual",
     "Standard: Quit": "Quit MINT",

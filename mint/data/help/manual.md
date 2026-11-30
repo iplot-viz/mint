@@ -141,6 +141,8 @@ Complex layouts can be built by manipulating *Stack*, *Row span* and *Col span*,
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_07.png" alt="Example of a complex layout" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 7. Example of complex layout.</i></p>
 
+While working in the table, Ctrl+Z undoes its last edit (text typed, pasted, cleared or replaced, rows inserted or removed, variables added, a signal set opened or appended) and Ctrl+Y redoes it. Only the table changes: *Draw* plots it. The last 10 edits are kept, also after *Draw*; opening a workspace clears them.
+
 ### 2.5 Draw, Stream {#draw-stream}
 
 Click **Draw** to plot, or **Stream** to follow live data. Streaming needs a time window, in seconds, minutes, hours or days (up to 7 days). The window is first filled from the archive, then live samples are added. Each signal keeps up to 10000 samples (`MINT_MAX_STREAMING_POINTS` changes it); beyond that, older samples are thinned out keeping their minima and maxima, and the last two minutes stay at full resolution. If the connection drops, MINT reconnects by itself and fills the gap from the archive; a stream silent for more than 60 s counts as dropped (`IPLOT_STREAM_READ_TIMEOUT`, in seconds, changes it).
