@@ -121,6 +121,9 @@ class MTDataRangeSelector(QWidget):
     def is_x_axis_pulse_relative(self) -> bool:
         return self.accessModes[self.stack.currentIndex()].mode == MTGenericAccessMode.PULSE_NUMBER
 
+    def is_relative_time(self) -> bool:
+        return self.accessModes[self.stack.currentIndex()].mode == MTGenericAccessMode.RELATIVE_TIME
+
     def get_pulse_number(self) -> List[str]:
         """Extracts pulse numbers if present in time_model """
         model = self.accessModes[self.stack.currentIndex()]
