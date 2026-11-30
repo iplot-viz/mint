@@ -5,7 +5,7 @@ import json
 from typing import Optional, Type, Union
 from functools import partial
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, QEvent
+from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, QEvent, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QMenu, QTableView, QTreeView, QVBoxLayout, QWidget, \
     QWidgetAction, QAbstractButton
@@ -16,7 +16,16 @@ from mint.models.mtSignalsModel import MTSignalsModel
 
 
 class _FontScaledTableView(FontScaledView, QTableView):
-    pass
+    # Before and after an editor writes its text in the model: what that sets off is part of the edit.
+    commitStarted = Signal()
+    commitFinished = Signal()
+
+    def commitData(self, editor: QWidget):
+        self.commitStarted.emit()
+        try:
+            super().commitData(editor)
+        finally:
+            self.commitFinished.emit()
 
 
 class _FontScaledTreeView(FontScaledView, QTreeView):
