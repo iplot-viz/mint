@@ -383,7 +383,7 @@ $ mint
 <li><em>shift MP0111 by 10 s</em>, <em>compare MP0111 with itself one hour earlier</em>: as the Shift of the DIST window.</li>
 <li><em>export the data</em>, <em>save a picture of the plots</em>, <em>save the workspace</em>: opens the window where you finish it.</li>
 <li><em>the same for MP0071</em>: repeats the last change on another signal.</li>
-<li><em>why are these red?</em>: says why rows aren't drawn, down to what is wrong in an expression, and offers to change a data source that isn't available here.</li>
+<li><em>why are these red?</em>: says why rows aren't drawn, down to what is wrong in an expression, and offers to change a data source that isn't available here, or an x that has as many values as y. <em>Correct my expression</em>, or an error message pasted, gets the same answer.</li>
 <li><em>disable FAST-TC0</em>, <em>show it again</em>: hides it from the plot as a click on its legend entry does, and back.</li>
 <li><em>what is the last value of MP0111?</em>, <em>how many samples per signal?</em>: the numbers of the data drawn.</li>
 <li><em>open the statistics</em>, <em>show the mini-map</em>, <em>open Search Vars</em>: opens them, or says what they are; <em>how do I add a ruler?</em> is answered from this manual.</li>
@@ -500,7 +500,7 @@ $ mint
 <h4 id="cat-data-access">Data access</h4>
 <p>MINT can't reach the server, can't find the variable, or finds no data in the time range. The Status cell shows <code>Data-Access | 0 points</code> or a network or timeout message, the row turns red, and other rows of the same plot may turn orange. Widen the time range, check the variable name, or check that the data source is reachable.</p>
 <h4 id="cat-processing">Processing</h4>
-<p>An expression fails, or the signals can't be lined up before plotting. Most often the signals have different numbers of samples and can't be combined, or the expression gives a single number, or a function gives a tuple, instead of a signal. Mixing envelope and non-envelope signals also fails. The row isn't drawn, and the cell of the expression that fails turns red: <em>Variable</em>, <em>x</em>, <em>y</em> or <em>z</em>. The Status cell says which expression failed and what it said (<em>Processing|The y expression failed: ...</em>); hover it for an explanation.</p>
+<p>An expression fails, or the signals can't be lined up before plotting. Most often the signals have different numbers of samples and can't be combined, or the expression gives a single number, or a function gives a tuple, instead of a signal, or x hasn't as many values as y (as each row of y, with a slider). Mixing envelope and non-envelope signals also fails. The row isn't drawn, the other rows are, and the cell of the expression that fails turns red: <em>Variable</em>, <em>x</em>, <em>y</em> or <em>z</em>. The Status cell says which expression failed and what it said (<em>Processing|The y expression failed: ...</em>); hover it for an explanation.</p>
 <h4 id="cat-export">Export</h4>
 <p>The export writes the raw data of the data source, so per-signal time overrides, x/y/z processing and expressions in the <em>Variable</em> column are left out, and a warning lists the aliases left out. If the export fails, for example in a folder you can't write to, a red <em>Export failed</em> popup gives the reason and a <em>Learn more</em> button.</p>
 <h4 id="cat-configuration">Configuration</h4>

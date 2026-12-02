@@ -304,10 +304,16 @@ class AssistantController(QObject):
         planner = Planner(self.workspace, snap)
         fixes, offers = self._source_fixes(problems)
         shown = problems.invalid[:3]
+        x_fixes = {}
+        for row, _ in shown:
+            fix = diagnose.x_fix(row)
+            if fix:
+                x_fixes[planner.name(row)] = fix
+                offers[self.voice.change_x(planner.name(row))] = f'xexpr {row.id} "{fix}"'
         self.panel.add_assistant_message(self.voice.problems(
             [(source, [planner.name(row) for row in rows]) for source, rows in problems.missing.items()], fixes,
             [(planner.name(row), reason) for row, reason in shown], problems.sources,
-            more=len(problems.invalid) - len(shown)))
+            more=len(problems.invalid) - len(shown), x_fixes=x_fixes))
         self._planned = offers
         # "Yes" to "Shall I change them to imas?" is that one change.
         self._fix_offer = next(iter(offers)) if len(offers) == 1 else ""
@@ -336,6 +342,35 @@ class AssistantController(QObject):
         command = next(iter(offers.values()))
         self._record_turn(text, [command], by="MINT")
         self._plan_direct(commands.parse(command), text)
+        return True
+
+    def _fix_expression(self, text: str) -> bool:
+        """ "Correct my expression": the x MINT can put right, as a card, if it is one row's; else why the rows aren't
+        drawn. False when none fails."""
+        try:
+            snap = self._snapshot(self._last_action)
+            problems = diagnose.find(snap, self.workspace.data_source_choices())
+        except Exception:
+            logger.exception("Assistant: could not look at the table's problems")
+            return False
+        fixable = [(row, reason, diagnose.x_fix(row)) for row, reason in problems.invalid]
+        fixable = [found for found in fixable if found[2]]
+        if len(fixable) != 1 or problems.missing:
+            if not self._tell_problems():
+                return False
+            self._record_turn(text, ["why are rows not drawn"], by="MINT")
+            return True
+        row, reason, fix = fixable[0]
+        command = f'xexpr {row.id} "{fix}"'
+        try:
+            planner = Planner(self.workspace, snap)
+            proposal = planner.plan(commands.parse(command))
+        except ActionError as e:
+            self.panel.add_assistant_message(str(e))
+            return True
+        self._record_turn(text, [command], snap, by="MINT")
+        proposal.messages.insert(0, self.voice.x_that_fits(planner.name(row), reason))
+        self._present(proposal, text, snap, answering=False)
         return True
 
     def _fit_in_splitter(self):
@@ -595,6 +630,15 @@ class AssistantController(QObject):
         if fix and (followup.agrees(text) or
                     diagnose.asks_to_fix(text, self.workspace.data_source_choices(), offered=True)):
             text = fix
+        if diagnose.pasted_error(text):
+            # Before a list of names is looked for in it: its paths and modules are none.
+            self._open_question, self._last_search = None, None
+            self._searches, self._planned, self._help_offer = {}, {}, {}
+            told = self._tell_problems()
+            if not told:
+                self.panel.add_assistant_message(self.voice.error_not_in_table())
+            self._record_turn(text, ["why are rows not drawn" if told else "tell that no row fails"], by="MINT")
+            return
         known = [row.variable for row in self.workspace.snapshot().rows] if self._reads_files else ()
         pasted = files.pasted(text, known) if self._reads_files else None
         if pasted is not None:
@@ -662,6 +706,9 @@ class AssistantController(QObject):
             self._record_turn(text, ["why are rows not drawn"], by="MINT")
             return
         if diagnose.asks_to_fix(text, self.workspace.data_source_choices()) and self._fix_sources(text):
+            self._open_question = None
+            return
+        if diagnose.asks_to_fix_expression(text) and self._fix_expression(text):
             self._open_question = None
             return
         # A reply to the last question: fills a number, names the signal "it" meant, or goes to the model

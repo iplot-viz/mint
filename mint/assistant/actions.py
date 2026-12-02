@@ -461,6 +461,16 @@ class Planner(CanvasActions):
                 proposal.changes.append(self._set_cells_change(row, {"DS": name}, line))
         return "Data source"
 
+    def _xexpr(self, cmd: Command, proposal: Proposal) -> str:
+        """The x expression of a row, as MINT puts it right (see diagnose.x_fix)."""
+        row = self._row(cmd.ids[0])
+        self.ws.check_expression(cmd.text)
+        proposal.detail = proposal.detail or cmd.text
+        of = "each row of y" if row.plot_type == "PlotXYWithSlider" else "y"
+        proposal.changes.append(self._set_cells_change(
+            row, {"x": cmd.text}, f"{self._name(row)} — an x with as many values as {of}", computes=True))
+        return "x expression"
+
     def _remove(self, cmd: Command, proposal: Proposal) -> str:
         for row_id in cmd.ids:
             proposal.changes.append(self._remove_row_change(self._row(row_id)))

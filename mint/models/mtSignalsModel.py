@@ -22,7 +22,7 @@ from iplotProcessing.tools import Parser
 
 from mint.gui.mtErrorCatalog import ErrorCatalog
 from mint.models.utils import mtBlueprintParser as mtBP
-from mint.models.utils.mtExpressionCheck import call_problem, why_failed, why_rejected, without_values
+from mint.models.utils.mtExpressionCheck import call_problem, misfit, why_failed, why_rejected, without_values
 from mint.tools.table_parser import get_value, str_to_arr
 
 from iplotDataAccess.appDataAccess import AppDataAccess
@@ -489,6 +489,12 @@ class MTSignalsModel(QAbstractItemModel):
         # Rows with no stack are read only when another row's processing uses their alias
         return bool(stack_val) or alias in self._alias_list
 
+    def _used_by_other_rows(self, row_idx: int) -> bool:
+        """Whether rows that are drawn use the alias of the row: they read its signal, so it must not fail for its own
+        x and y, which they don't use."""
+        alias = self._table.at[row_idx, mtBP.get_column_name(self._blueprint, 'Alias')]
+        return bool(alias) and alias in self._alias_list
+
     def aliases_used_in_xyz(self) -> set:
         """Aliases a row uses in its x, y or z column: parsing that row checks whether the row of the alias failed
         to read."""
@@ -509,6 +515,8 @@ class MTSignalsModel(QAbstractItemModel):
                 self.setData(model_idx, Result.BUSY, Qt.ItemDataRole.DisplayRole)
                 signal.get_data()
                 self._fail_without_values(signal)
+                if not self._used_by_other_rows(row_idx):
+                    self._fail_misfit(signal)
 
                 # Check Signal status
                 if signal.status_info.result == 'Fail':
@@ -542,6 +550,24 @@ class MTSignalsModel(QAbstractItemModel):
                 signal.set_proc_fail(f"the {column} expression failed: {gives}", expression=column)
         except Exception:
             logger.debug("Could not tell why a signal has nothing to draw", exc_info=True)
+
+    @staticmethod
+    def _fail_misfit(signal: IplotSignalAdapter):
+        """A signal whose x and y can't be drawn together fails as other expressions that fail, rather than when its
+        plot is drawn: its row says why and is left out, and the other plots are drawn. The x is to change, unless
+        only the y has an expression."""
+        try:
+            status = signal.status_info
+            if status.result != Result.SUCCESS or getattr(signal, 'envelope', False):
+                return
+            own = {key: getattr(signal, f'{key}_expr', '') not in ('', DEFAULT_EXPRESSIONS[key]) for key in ('x', 'y')}
+            column = 'y' if own['y'] and not own['x'] else 'x'
+            said = misfit(getattr(signal, 'plot_type', ''), signal.x_data, signal.y_data, column,
+                          x_is_time=not own['x'])
+            if said:
+                signal.set_proc_fail(f"the {column} expression failed: {said}", expression=column)
+        except Exception:
+            logger.debug("Could not check that the x and y of a signal can be drawn together", exc_info=True)
 
     @staticmethod
     def _status_of(signal: IplotSignalAdapter) -> str:
