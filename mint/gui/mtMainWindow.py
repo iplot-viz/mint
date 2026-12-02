@@ -1301,9 +1301,9 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
             plot.signals[stack] = aligned
 
     def _import_in_the_current_window(self, imported: _Import):
-        """In relative time, give the signals of the workspace the range of their rows, and the time axes of their plots
-        the range a Draw gives them, unless set in Preferences. The range they were saved with is long past: read again,
-        it would only show old data until the next refresh."""
+        """In relative time, give the signals of the workspace the range of their rows, and the axes of their plots the
+        range a Draw gives them, unless set in Preferences. The range they were saved with is long past: read again,
+        it would only show old data until the next refresh, and the data of now can fall outside the Y range of those."""
         rows = defaultdict(list)  # (column, row) of a plot -> the waypoints of the rows it draws
         for waypt, signal in zip(imported.path, imported.signals):
             place = self._imported_place(waypt)
@@ -1315,6 +1315,11 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
                 saved.ts_start, saved.ts_end = signal.ts_start, signal.ts_end
         for (col, row), waypts in rows.items():
             plot = self.canvas.plots[col - 1][row - 1]
+            # As a Draw leaves them (see Axis.merge): to the data drawn, unless set in Preferences.
+            for y_axis in plot.axes[1]:
+                if not y_axis.limits_changed:
+                    y_axis.original_begin = y_axis.begin = None
+                    y_axis.original_end = y_axis.end = None
             x_axis = plot.axes[0]
             if x_axis.limits_changed:
                 continue
