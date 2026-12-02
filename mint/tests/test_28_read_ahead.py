@@ -825,6 +825,24 @@ class ReadAheadTest(_MainWindowTestCase):
         self.assertEqual([(plot.axes[0].begin, plot.axes[0].end) for column in win.canvas.plots for plot in column],
                          [(now - day + 1, now + 1)] * 2)
 
+    def test_in_relative_time_the_y_axes_fit_the_data_of_now_as_a_draw_does(self):
+        # Saved with the data of a week ago, between 100 and 200: the data of now (1 to 3) would fall outside. The
+        # second plot has its Y limits set in Preferences, which stay.
+        day, now = 86400 * 10 ** 9, int(np.datetime64('2026-11-30T12:00', 'ns').astype('int64'))
+        with open(self._saved_in_relative_time(now - 7 * day)) as f:
+            workspace = json.load(f)
+        then, limits = dict(begin=100.0, end=200.0, original_begin=100.0, original_end=200.0), (-5.0, 5.0)
+        first, second = [plot for column in workspace['main_canvas']['plots'] for plot in column]
+        first['axes'][1][0].update(then)
+        second['axes'][1][0].update(then, begin=limits[0], end=limits[1], limits_changed=True)
+        win = self._imported_now(self._workspace_file(workspace), now)
+
+        first, second = [plot.axes[1][0] for column in win.canvas.plots for plot in column]
+        self.assertTrue(0 < first.begin < 1 and 3 < first.end < 4, (first.begin, first.end))
+        self.assertEqual((second.begin, second.end), limits)
+        # Shown so at once, as after a Draw: no autoscale to undo.
+        self.assertFalse(win.canvasStack.currentWidget().can_undo())
+
     def test_draw_with_worker_threads(self):
         from iplotlib.data_access import AccessPool
         AccessHelper.pool = None
