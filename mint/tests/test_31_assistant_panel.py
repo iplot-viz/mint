@@ -619,6 +619,120 @@ class AssistantFlowTest(unittest.TestCase):
         self.assertIn("MT2611_bis isn't drawn. The x expression can't be evaluated: mint_test_lana.slope_fit takes 2 "
                       "arguments (t, y), not 3.", self.said[-1])
 
+    def _slider_drawn(self, x: str):
+        """The table holds a plot with a slider of rows of y with ``x``, and a plain plot; drawn for real."""
+        import pandas as pd
+        rows = "np.outer(np.arange(1, 4), ${self}.data)"
+        if "draw" in vars(self.ctl.workspace):
+            del self.ctl.workspace.draw
+        model = self.win.sigCfgWidget.model
+        model.set_dataframe(pd.DataFrame({
+            "DS": ["csv", "csv"], "Variable": ["MAG-MCTB-F1:VAR1", "MAG-MCTB-F1:VAR2"], "Stack": ["1.1", "2.1"],
+            "x": [x.format(rows=rows), ""], "y": [rows, ""], "z": ["${self}.time[:3]", ""],
+            "Plot type": ["PlotXYWithSlider", "PlotXY"]}))
+        self.win.dataRangeSelector.import_dict({"mode": MTGenericAccessMode.PULSE_NUMBER,
+                                                "pulse_nb": ["ITER:MCTB-TEST/111"], "base": "Second(s)",
+                                                "t_start": "-5", "t_end": "4"})
+        self.ctl.workspace.draw()
+        self.assertTrue(wait_until(lambda: self.win._drawing is None and
+                                   model.get_dataframe().at[0, "Status"] not in ("", "Ready", "Busy")))
+        return rows
+
+    def test_an_x_without_as_many_values_as_each_row_of_y_is_put_right_without_the_model(self):
+        rows = self._slider_drawn("np.arange(np.size({rows}))")
+        model = self.win.sigCfgWidget.model
+        fix = f"np.arange(np.shape({rows})[-1])"
+        why = ("MAG-MCTB-F1:VAR1 isn't drawn. The x expression failed: it gives 33 values, and each row of y has 11; "
+               "x needs as many values as each row of y.")
+        # As Lana asked it.
+        cards = self.ask("can you correct my expression", 'say "no model here"')
+        self.assertIn(why[:-1] + ". This x fits:", self.said)
+        proposal = self.ctl._cards[cards[0]]["proposal"]
+        self.assertEqual(proposal.commands, [f'xexpr r1 "{fix}"'])
+        self.assertEqual(proposal.lines, ["MAG-MCTB-F1:VAR1 — an x with as many values as each row of y"])
+        self.assertEqual(proposal.detail, fix)
+        self.ctl.on_card_action(cards[0], ctl.APPLY, [])
+        self.assertEqual(model.get_dataframe().at[0, "x"], fix)
+        self.assertTrue(wait_until(lambda: model.get_dataframe().at[0, "Status"] == "Success|11 points"))
+        self.assertEqual(self.note(cards[0]), "Done.")
+        self.ctl.on_card_action(cards[0], ctl.UNDO, [])
+        self.assertTrue(wait_until(lambda: model.get_dataframe().at[0, "Status"].startswith("Processing|")))
+        # The error she pasted from the log, as it is in the issue: the same row, and the same change offered.
+        pasted = ('PlotItem.py", line 775, in plot item = PlotDataItem(*args, **kwargs) File "/mnt/ITER/someone/'
+                  '.local/lib/python3.11/site-packages/pyqtgraph/graphicsItems/PlotCurveItem.py", line 654, in '
+                  'updateData raise Exception("X and Y arrays must be the same shape--got %s and %s." % '
+                  '(self.xData.shape, self.yData.shape)) Exception: X and Y arrays must be the same shape--got '
+                  '(4792000,) and (8000,).')
+        self.ask(pasted, 'say "no model here"')
+        self.assertEqual(self.said[-1], f"{why} Shall I change its x to {fix}?")
+        chips = [b.text() for b in self.ctl.panel.findChildren(QPushButton) if b.isVisibleTo(self.ctl.panel)]
+        self.assertIn("Change the x of MAG-MCTB-F1:VAR1", chips)
+        self.assertFalse([chip for chip in chips if chip.startswith("Find")], chips)
+        cards = self.ask("yes", 'say "no model here"')
+        self.assertEqual(self.ctl._cards[cards[0]]["proposal"].commands, [f'xexpr r1 "{fix}"'])
+        self.assertEqual(self.engine.prompts, [], "none of it needs the model")
+
+    def test_a_row_put_right_while_mint_reads_in_the_background_isnt_judged_by_its_old_status(self):
+        from mint.tests.test_28_read_ahead import _PoolStub
+        pool = AccessHelper.pool
+        self.addCleanup(setattr, AccessHelper, "pool", pool)
+        AccessHelper.pool = None
+        rows = self._slider_drawn("np.arange(np.size({rows}))")
+        cards = self.ask("can you correct my expression", 'say "no model here"')
+        AccessHelper.pool = held = _PoolStub(held=True)
+        self.ctl.on_card_action(cards[0], ctl.APPLY, [])
+        # Its data are still being read: its Status is that of the Draw before.
+        self.assertIsNotNone(self.win._drawing)
+        self.assertTrue(self.win.sigCfgWidget.model.get_dataframe().at[0, "Status"].startswith("Processing|"))
+        self.assertEqual(self.note(cards[0]), "Done.")
+        held.arrive(len(held.pending))
+        self.assertTrue(wait_until(lambda: self.win._drawing is None))
+        self.assertEqual(self.win.sigCfgWidget.model.get_dataframe().at[0, "Status"], "Success|11 points")
+        self.assertEqual(self.win.sigCfgWidget.model.get_dataframe().at[0, "x"], f"np.arange(np.shape({rows})[-1])")
+
+    def test_a_request_that_names_its_change_still_goes_to_the_model_while_a_row_fails(self):
+        self._slider_drawn("np.arange(np.size({rows}))")
+        for text in ("fix the y expression of MAG-MCTB-F1:VAR2 so it is multiplied by 2",
+                     "I get ModuleNotFoundError: No module named imas"):
+            calls = len(self.engine.prompts)
+            self.ask(text, 'say "no model here"')
+            self.assertEqual(len(self.engine.prompts), calls + 1, text)
+
+    def test_a_change_only_mint_makes_is_recorded_but_not_learnt_from(self):
+        import argparse
+        from mint.tools.assistant_train import cmd_feedback
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"IPLOT_DUMP_PATH": folder}):
+            self.ctl.config.record = True
+            self.addCleanup(setattr, self.ctl.config, "record", False)
+            self._slider_drawn("np.arange(np.size({rows}))")
+            cards = self.ask("can you correct my expression", 'say "no model here"')
+            self.ctl.on_card_action(cards[0], ctl.APPLY, [])
+            with open(self.ctl._conversation.path, encoding="utf-8") as f:
+                applied = [json.loads(line) for line in f if '"applied"' in line]
+            self.assertEqual([entry["commands"][0].split()[0] for entry in applied], ["xexpr"])
+            out = os.path.join(folder, "feedback.jsonl")
+            cmd_feedback(argparse.Namespace(records=[self.ctl._conversation.path], out=out))
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "", "the model can't write it")
+            self.ctl.shutdown()  # the record ends, and its file closes before its folder goes
+
+    def test_an_x_of_its_own_is_explained_but_left_to_the_user(self):
+        # An x that isn't a count of the values of y means something only the user knows.
+        self._slider_drawn("${{self}}.time[:5]")
+        self.ask("can you correct my expression", 'say "no model here"')
+        self.assertEqual(self.said[-1], "MAG-MCTB-F1:VAR1 isn't drawn. The x expression failed: it gives 5 values, and "
+                                        "each row of y has 11; x needs as many values as each row of y. Fix the cell "
+                                        "in red, then Draw.")
+        self.assertFalse(self.ctl._planned)
+        self.assertEqual(self.engine.prompts, [])
+
+    def test_an_error_pasted_while_no_row_fails_is_not_searched_for_signals(self):
+        self._slider_drawn("np.arange(np.shape({rows})[-1])")
+        self.ask('Traceback (most recent call last):\n  File "/home/someone/mint.py", line 3, in <module>\n'
+                 'ValueError: x and y must have same first dimension', 'say "no model here"')
+        self.assertEqual(self.said[-1], voice.Voice.error_not_in_table())
+        self.assertEqual(self.engine.prompts, [])
+
     def test_undo_of_a_zoom_made_with_the_mouse_is_the_canvas_undo(self):
         planned = []
         self.ctl._plan_direct = lambda cmds, text: planned.append([str(c) for c in cmds])

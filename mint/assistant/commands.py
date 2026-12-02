@@ -8,6 +8,8 @@ from mint.assistant import settings
 
 MAX_COMMANDS = 3
 MAX_IDS = 12
+# Verbs only MINT writes, which the grammar leaves out: the model doesn't learn them.
+MINT_ONLY = ("xexpr",)
 RANGE_UNITS = ("seconds", "minutes", "hours", "days")
 WINDOW_UNITS = ("ms", "s", "min", "h", "d")
 WINDOW_SECONDS = {"ms": 0.001, "s": 1, "min": 60, "h": 3600, "d": 86400}
@@ -389,6 +391,12 @@ def _parse_tokens(tokens, line) -> Command:
         raise CommandError(f"unreadable shift {line!r}")
     if verb == "draw" and not rest:
         return Command("draw")
+    if verb == "xexpr":
+        # Only MINT writes it, with the x it puts right (see diagnose.x_fix): it isn't in the grammar.
+        ids = _ids(rest, "r")
+        if len(ids) != 1 or len(rest) != 1:
+            raise CommandError(f"xexpr needs a row and an expression: {line!r}")
+        return Command("xexpr", ids=ids, text=rest[0])
     if verb in ("ask", "say") and len(rest) == 1:
         return Command(verb, text=rest[0])
     raise CommandError(f"unknown command {line!r}")

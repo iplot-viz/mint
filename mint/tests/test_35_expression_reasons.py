@@ -10,7 +10,7 @@ import unittest
 
 import numpy as np
 
-from mint.models.utils.mtExpressionCheck import call_problem, why_failed, why_rejected, without_values
+from mint.models.utils.mtExpressionCheck import call_problem, misfit, why_failed, why_rejected, without_values
 
 ALIASES = ["MT2611", "MT2611_bis", "fit"]
 DEFAULTS = {"x": "${self}.time", "y": "${self}.data", "z": "${self}.data_store[2]"}
@@ -212,6 +212,52 @@ class WithoutValuesTest(unittest.TestCase):
         signal.depends_on = {"self", "B"}
         self.assertEqual(without_values(signal, DEFAULTS), ("", ""))
         self.assertEqual(signal.asked, [])
+
+
+class MisfitTest(unittest.TestCase):
+    """x and y that no canvas draws together, said of the expression to change; what draws says nothing."""
+
+    def test_with_a_slider_x_needs_as_many_values_as_each_row_of_y(self):
+        rows = np.zeros((599, 8000))
+        self.assertEqual(misfit("PlotXYWithSlider", np.arange(rows.size), rows, "x"),
+                         "it gives 4792000 values, and each row of y has 8000; x needs as many values as each row of y")
+        self.assertEqual(misfit("PlotXYWithSlider", np.arange(599), rows, "x", x_is_time=True),
+                         "it is the time, with 599 values, and each row of y has 8000; x needs as many values as each "
+                         "row of y")
+        self.assertEqual(misfit("PlotXYWithSlider", np.arange(599), rows, "y"),
+                         "each of its rows has 8000 values, and x has 599; each row of y needs as many values as x")
+        self.assertEqual(misfit("PlotXYWithSlider", np.zeros((3, 11)), np.zeros((3, 11)), "x"),
+                         "it gives 3 rows of 11 values; with a slider, x is a single row with as many values as each "
+                         "row of y")
+
+    def test_without_a_slider_x_needs_as_many_values_as_y_or_as_each_column_of_y(self):
+        self.assertEqual(misfit("PlotXY", np.arange(11), np.zeros(5), "y"),
+                         "it gives 5 values, and x has 11; y needs as many values as x")
+        self.assertEqual(misfit("PlotXY", np.arange(5), np.zeros(11), "x"),
+                         "it gives 5 values, and y has 11; x needs as many values as y")
+        self.assertEqual(misfit("", np.arange(11), np.zeros((3, 11)), "y"),
+                         "it gives 3 rows, and x has 11 values; y needs as many rows as x has values")
+        self.assertEqual(misfit("PlotXY", np.arange(11), np.zeros((3, 11)), "x"),
+                         "it gives 11 values, and y has 3 rows; y needs as many rows as x has values")
+        self.assertEqual(misfit("PlotXY", np.zeros((3, 11)), np.zeros(11), "x"),
+                         "it gives 3 rows of 11 values, and y has 11 values; x needs the shape of y")
+        self.assertEqual(misfit("PlotXY", np.zeros((3, 11)), np.zeros((3, 3)), "x"),
+                         "it gives 3 rows of 11 values, and y has 3 rows of 3 values; x needs the shape of y")
+
+    def test_what_the_canvas_draws_says_nothing(self):
+        for plot_type, x, y in [("PlotXY", np.arange(11), np.zeros(11)), ("PlotXY", np.arange(11), np.zeros((11, 3))),
+                                ("PlotXY", np.arange(11), np.zeros((11, 1))),
+                                ("PlotXY", np.zeros((3, 11)), np.zeros((3, 11))), ("PlotXY", np.arange(0), np.zeros(0)),
+                                ("PlotXY", np.arange(4), np.zeros((0, 0))),
+                                # Nothing to draw: some canvases draw it empty.
+                                ("PlotXY", np.arange(11), np.zeros(0)),
+                                ("PlotXYWithSlider", np.arange(11), np.zeros((3, 0))),
+                                ("PlotXYWithSlider", np.arange(11), np.zeros((3, 11))),
+                                ("PlotXYWithSlider", np.arange(11), np.zeros(11)),
+                                ("PlotContour", np.arange(5), np.zeros((3, 11))), ("PlotXY", [1, 2], np.zeros(3)),
+                                ("PlotXY", None, None)]:
+            with self.subTest(plot_type=plot_type, x=np.shape(x), y=np.shape(y)):
+                self.assertEqual(misfit(plot_type, x, y, "x"), "")
 
 
 if __name__ == "__main__":

@@ -312,6 +312,9 @@ class MintWorkspace:
     def _failed_off_canvas(self, uid: str) -> Optional[str]:
         """NOT_COMPUTED when the row's Status says reading or computing it failed: MINT leaves those signals off
         the canvas. None for anything else (not drawn, still being read)."""
+        if getattr(self.window, "_drawing", None) is not None:
+            # A Draw reads in the background: until it builds the row, its Status is that of the Draw before.
+            return None
         try:
             status = str(self.row_values(self._position(uid)).get("Status") or "")
         except ActionError:
