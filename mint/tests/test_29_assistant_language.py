@@ -650,6 +650,43 @@ class ProblemsTest(unittest.TestCase):
         for text in ("I get ModuleNotFoundError: No module named imas", "why is it red?", "smooth it over 10 s"):
             self.assertFalse(diagnose.pasted_error(text), text)
 
+    def test_an_error_pasted_is_also_a_line_of_mints_own_log(self):
+        from mint.assistant import diagnose
+        # As the terminal shows it (Lana's), as its file keeps it, and what it says of a row that failed.
+        for text in ("i have this error 2026-12-02 11:05:22 - WARNING - z and x expressions produced arrays of "
+                     "different lengths",
+                     "[2026-12-02T11:05:22.123][host:someone][MainProcess:42][mint.gui-draw][ERROR]Cannot draw",
+                     "Processing Error in variable/expression='TT01', x_expr='np.arange(3)': the x expression failed",
+                     "Data Access Error in signal 'B', variable/expression='NO-SUCH-VAR': ErrCode: -1"):
+            self.assertTrue(diagnose.pasted_error(text), text)
+        for text in ("show it from 2026-12-02 11:05:22 to now", "plot the warning and error levels",
+                     "what does Data Access mean?", "an error in my processing"):
+            self.assertFalse(diagnose.pasted_error(text), text)
+
+    def test_a_request_to_fix_a_row_names_it_and_nothing_more(self):
+        from mint.assistant import diagnose
+        for text in ("can you correct the x expression of EC-GN-P01-GBF-FHPS:STAT-PREP-WF?",
+                     "fix the expression for TT01 please", "can you fix EC-GN-P01-GBF-FHPS:STAT-PREP-WF?",
+                     "please correct the signal TT01", "fix it"):
+            self.assertTrue(diagnose.asks_to_fix_row(text), text)
+            self.assertFalse(diagnose.asks_to_fix_expression(text), text)
+        # A change said, or more than a name: the model's.
+        for text in ("fix the y axis from 0 to 10", "correct TT01 and TT02", "fix TT01 to 3",
+                     "correct the expression of r2 to np.abs(y)", "fix the expression of TT01 and TT02",
+                     "fix the x expression of TT01 with np.arange(11)"):
+            self.assertFalse(diagnose.asks_to_fix_row(text), text)
+            self.assertFalse(diagnose.asks_to_fix_expression(text), text)
+
+    def test_pointing_at_the_row_meant(self):
+        from mint.assistant import diagnose
+        for text in ("no this one is ok i'm talking about this variable EC-GN-P01-GBF-FHPS:STAT-PREP-WF",
+                     "I mean TT01", "I'm asking about the pressure"):
+            self.assertTrue(diagnose.points_at(text), text)
+        # "What about ..." asks for something else.
+        for text in ("what about TT02 in log scale?", "how about adding TT01 to plot 2?", "smooth it over 10 s",
+                     "plot TT01 meantime", "about 10 s"):
+            self.assertFalse(diagnose.points_at(text), text)
+
     def test_the_x_mint_offers_only_numbers_the_values_of_y(self):
         from mint.assistant import diagnose
         from mint.assistant.snapshot import RowInfo

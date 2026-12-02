@@ -4,8 +4,8 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
-from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QEvent, QObject, QThreadPool, Qt, Signal
+from PySide6.QtGui import QAction, QKeySequence, QPalette
 from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton, QToolBar
 
 from iplotLogging import setupLogger
@@ -197,6 +197,7 @@ class AssistantController(QObject):
         self.workspace = MintWorkspace(window)
         self.panel = panel_class()
         self.panel.setObjectName("assistantPanel")
+        self.panel.installEventFilter(self)
         self.panel.set_title("AI Assistant")  # as the button that opens it
         self.voice = Voice()
         self.panel.set_placeholder(PLACEHOLDER)
@@ -223,6 +224,7 @@ class AssistantController(QObject):
         self._planned = {}  # suggestion text -> commands MINT plans itself, without the model
         self._fix_offer = ""  # the one change of data source just offered, which "yes" takes
         self._told_problems = ""  # the missing data sources last told on opening the panel
+        self._told_rows = False  # the last answer told why rows aren't drawn: "I mean X" then points at one
         self._last_search = None  # (words, data source) of the last search shown, for "no, in sdnuda"
         self._help_offer = {}  # suggestion text -> the place in the manual an answer came from
         self._search_source = ""  # the data source the user chose to search in, until they choose the default again
@@ -269,6 +271,14 @@ class AssistantController(QObject):
         self._ensure_engine()
         self._tell_problems(on_open=True)
 
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.panel and event.type() == QEvent.Type.StyleChange and \
+                not QApplication.instance().styleSheet() and self.panel.testAttribute(Qt.WidgetAttribute.WA_SetPalette):
+            # The style sheet of a theme (Light) set the panel a palette, which its own style sheet keeps once that
+            # theme is gone: without it, the panel takes the colours of the theme in effect, as it does at start-up.
+            self.panel.setPalette(QPalette())
+        return super().eventFilter(watched, event)
+
     def _recorded(self) -> record.Conversation:
         """The record of this conversation, made at its first entry, when where it goes is known."""
         if self._conversation is None:
@@ -286,38 +296,60 @@ class AssistantController(QObject):
         self._inflight, self._queued, self._primed = None, None, False
         self.panel.set_busy(False)
 
-    def _tell_problems(self, on_open: bool = False) -> bool:
-        """Why rows aren't drawn, from MINT's own state, with the change of data source that fixes the commonest case.
+    def _tell_problems(self, on_open: bool = False, text: str = "", named_only: bool = False) -> bool:
+        """Why rows aren't drawn, from MINT's own state: the change of data source that fixes the commonest case, the x
+        MINT can put right, and what the error reference says to do for the rest. About the rows ``text`` names, when
+        some of them fail; else, unless ``named_only``, about the first that fail.
 
         On opening the panel only a data source that isn't here is told, and once. False when nothing is told.
         """
         try:
             snap = self.workspace.snapshot()
             problems = diagnose.find(snap, self.workspace.data_source_choices())
+            named = [row.id for row, _ in prompt.named(snap, text, meanings=False)
+                     if snap.row(row.id) is not None] if text and not on_open else []
+            more = 0
+            if named:
+                focus, others = diagnose.named_problems(problems, snap, named)
+                # Named rows that draw: the request is about something else, as it was before.
+                named = named if focus else []
+                if focus:
+                    problems, more = focus, others
+            if named_only and not named:
+                return False
         except Exception:
             logger.exception("Assistant: could not look at the table's problems")
             return False
         told = repr(sorted((source, [row.uid for row in rows]) for source, rows in problems.missing.items()))
         if not problems or (on_open and (not problems.missing or told == self._told_problems)):
             return False
-        self._told_problems = told
+        if not named:
+            self._told_problems = told
         planner = Planner(self.workspace, snap)
         fixes, offers = self._source_fixes(problems)
         shown = problems.invalid[:3]
-        x_fixes = {}
+        more += len(problems.invalid) - len(shown)
+        x_fixes, steps, self._help_offer = {}, {}, {}
         for row, _ in shown:
             fix = diagnose.x_fix(row)
+            entry = None if fix else diagnose.what_to_do(row)
             if fix:
                 x_fixes[planner.name(row)] = fix
                 offers[self.voice.change_x(planner.name(row))] = f'xexpr {row.id} "{fix}"'
+            elif entry and entry.get("what_to_do"):
+                steps[planner.name(row)] = entry["what_to_do"][0]
+                if entry.get("manual_anchor") and not self._help_offer:
+                    self._help_offer = {self.voice.more_on(entry.get("title", "")): entry["manual_anchor"]}
         self.panel.add_assistant_message(self.voice.problems(
             [(source, [planner.name(row) for row in rows]) for source, rows in problems.missing.items()], fixes,
             [(planner.name(row), reason) for row, reason in shown], problems.sources,
-            more=len(problems.invalid) - len(shown), x_fixes=x_fixes))
+            more=more, x_fixes=x_fixes, steps=steps, focused=bool(named)))
         self._planned = offers
         # "Yes" to "Shall I change them to imas?" is that one change.
         self._fix_offer = next(iter(offers)) if len(offers) == 1 else ""
-        self._suggest(list(offers))
+        self._suggest(list(offers) + list(self._help_offer))
+        # Only an answer to the user: what is told on opening the panel isn't what "I mean X" corrects.
+        self._told_rows = not on_open
         return True
 
     def _source_fixes(self, problems):
@@ -344,19 +376,25 @@ class AssistantController(QObject):
         self._plan_direct(commands.parse(command), text)
         return True
 
-    def _fix_expression(self, text: str) -> bool:
-        """ "Correct my expression": the x MINT can put right, as a card, if it is one row's; else why the rows aren't
-        drawn. False when none fails."""
+    def _fix_expression(self, text: str, named_only: bool = False) -> bool:
+        """ "Correct my expression", or that of the rows it names: the x MINT can put right, as a card, if it is one
+        row's; else why the rows aren't drawn. False when none fails, or with ``named_only`` when it names none."""
         try:
             snap = self._snapshot(self._last_action)
             problems = diagnose.find(snap, self.workspace.data_source_choices())
+            named = {row.id for row, _ in prompt.named(snap, text, meanings=False) if snap.row(row.id) is not None}
         except Exception:
             logger.exception("Assistant: could not look at the table's problems")
             return False
-        fixable = [(row, reason, diagnose.x_fix(row)) for row, reason in problems.invalid]
+        if named_only and not named:
+            return False
+        fixable = [(row, reason, diagnose.x_fix(row)) for row, reason in problems.invalid
+                   if not named or row.id in named]
         fixable = [found for found in fixable if found[2]]
-        if len(fixable) != 1 or problems.missing:
-            if not self._tell_problems():
+        missing = [row for rows in problems.missing.values() for row in rows if not named or row.id in named]
+        if len(fixable) != 1 or missing:
+            # A row named that doesn't fail: the request is the model's.
+            if not self._tell_problems(text=text, named_only=named_only):
                 return False
             self._record_turn(text, ["why are rows not drawn"], by="MINT")
             return True
@@ -627,14 +665,16 @@ class AssistantController(QObject):
         pending = self._pending_card
         self._set_pending(None)
         fix, self._fix_offer = self._fix_offer, ""
+        told_rows, self._told_rows = self._told_rows, False
         if fix and (followup.agrees(text) or
                     diagnose.asks_to_fix(text, self.workspace.data_source_choices(), offered=True)):
             text = fix
         if diagnose.pasted_error(text):
-            # Before a list of names is looked for in it: its paths and modules are none.
+            # Before a list of names is looked for in it: its paths and modules are none. The row it names, if any,
+            # is the one it is about.
             self._open_question, self._last_search = None, None
             self._searches, self._planned, self._help_offer = {}, {}, {}
-            told = self._tell_problems()
+            told = self._tell_problems(text=text)
             if not told:
                 self.panel.add_assistant_message(self.voice.error_not_in_table())
             self._record_turn(text, ["why are rows not drawn" if told else "tell that no row fails"], by="MINT")
@@ -701,7 +741,8 @@ class AssistantController(QObject):
             self._record_turn(text, [f"find {' '.join(last_search[0])} {source}"], by="MINT")
             self._show_search(last_search[0], source=source)
             return
-        if diagnose.asks_about_state(text) and self._tell_problems():
+        if (diagnose.asks_about_state(text) and self._tell_problems(text=text)) or \
+                (told_rows and diagnose.points_at(text) and self._tell_problems(text=text, named_only=True)):
             self._open_question = None
             self._record_turn(text, ["why are rows not drawn"], by="MINT")
             return
@@ -709,6 +750,9 @@ class AssistantController(QObject):
             self._open_question = None
             return
         if diagnose.asks_to_fix_expression(text) and self._fix_expression(text):
+            self._open_question = None
+            return
+        if diagnose.asks_to_fix_row(text) and self._fix_expression(text, named_only=True):
             self._open_question = None
             return
         # A reply to the last question: fills a number, names the signal "it" meant, or goes to the model
