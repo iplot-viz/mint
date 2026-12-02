@@ -141,6 +141,8 @@ Complex layouts can be built by manipulating *Stack*, *Row span* and *Col span*,
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_07.png" alt="Example of a complex layout" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 7. Example of complex layout.</i></p>
 
+While working in the table, Ctrl+Z undoes its last edit (text typed, pasted, cleared or replaced, rows inserted or removed, variables added, a signal set opened or appended) and Ctrl+Y redoes it. Only the table changes: *Draw* plots it. The last 10 edits are kept, also after *Draw*; opening a workspace clears them.
+
 ### 2.5 Draw, Stream {#draw-stream}
 
 Click **Draw** to plot, or **Stream** to follow live data. Streaming needs a time window, in seconds, minutes, hours or days (up to 7 days). The window is first filled from the archive, then live samples are added. Each signal keeps up to 10000 samples (`MINT_MAX_STREAMING_POINTS` changes it); beyond that, older samples are thinned out keeping their minima and maxima, and the last two minutes stay at full resolution. If the connection drops, MINT reconnects by itself and fills the gap from the archive; a stream silent for more than 60 s counts as dropped (`IPLOT_STREAM_READ_TIMEOUT`, in seconds, changes it).
@@ -156,7 +158,7 @@ A row whose data cannot be read, as when there are none in the range, draws its 
 
 ### 2.6 Export/Import workspace {#export-import-workspace}
 
-A workspace is a JSON file holding the table, the time settings and the plots, to reopen or share them. To save the workspace on screen, use *File > Export Workspace*; to open one, *File > Import Workspace*. Both open where the last workspace was imported or exported, in the next sessions too. A workspace exported before *Draw* imports its table, to draw.
+A workspace is a JSON file holding the table, the time settings and the plots, to reopen or share them. To save the workspace on screen, use *File > Export Workspace*; to open one, *File > Import Workspace*. Both open where the last workspace was imported or exported, in the next sessions too. A workspace exported before *Draw* imports its table, to draw. One saved in relative time opens on its span up to now: saved with the last 7 days, it shows the last 7 days, not those before it was saved, and its Y axes fit them unless set in *Preferences*.
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_10.png" alt="File menu with workspace import / export options" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 10. Export / Import workspace.</i></p>
 
@@ -183,7 +185,7 @@ Above the canvas sits a toolbar (movable when the canvas is detached). Buttons:
 - **DIST**: click two points to measure the distance between them; the window that opens can also shift a signal by that distance in X (in seconds on a time axis) or Y, or add a shifted copy with *Duplicate signal*. In SELECT mode, dragging a signal shifts it too.
 - **RULER**: double-click to drop a ruler (A, B, C…) on a data point; a preview follows the mouse until then. It stays on that point as you zoom and pan, and shows the value of every signal it crosses. Drag it to move it; right-click it → *Remove ruler* to delete it. With shared time on, it appears on every plot, has a row per plot in the *Rulers window*, and is removed from all of them at once. Rulers are listed in the *Rulers window* (below) and saved with the workspace.
 - <img src="image_13.png" class="inline-icon" alt="Stats icon" /> **Statistics**: min/avg/max, first and last value and time, and sample count of each signal; *Hide/Show columns* hides the ones you don't need.
-- Undo / Redo: roll back or replay the last pan, zoom, shift, move or resize of a plot, or layout. *Draw*, and each auto-refresh in relative time, clear this history.
+- Undo / Redo: roll back or replay the last pan, zoom, shift, move, resize or removal of a plot, or layout. *Draw*, and each auto-refresh in relative time, clear this history.
 - **HOME**: reset all plots to the original view, with the data already read. In relative time it also stops the auto-refresh; press *Draw* to resume it.
 - Folder / Floppy: import / export a workspace (see [2.6](#export-import-workspace)).
 - Square-with-arrow: save the points drawn for each signal to a CSV file.
@@ -199,6 +201,7 @@ Right-click a plot for per-plot actions:
 
 - **Reset zoom/pan**: like *Home*, but only for that plot (useful with *shared time* off).
 - **Unstack**: put each stack of the plot in a plot of its own, one below the other; the plots below move down to make room. The *Stack* of the rows follows, and *Undo* takes it back. Greyed out for a plot of one stack.
+- **Remove plot**: take the plot off the canvas and leave its place empty. Its rows stay in the table with an empty *Stack*, so *Draw* leaves them out, and *Undo* takes it back. Greyed out for the only plot.
 - **Set as time window**: copy the visible range of the plot into the time range (as seconds relative to the pulse, in pulse mode), so the next *Draw* reads exactly what you zoomed into.
 
 #### Legend

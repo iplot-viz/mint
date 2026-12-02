@@ -36,6 +36,7 @@ from mint.gui.mtFindReplace import FindReplaceDialog
 from mint.gui.views import MTDataSourcesDelegate, MTSignalItemView
 from mint.gui.views.mtDataSourcesDelegate import MTCalibratedDelegate, MTPlotTypeDelegate
 from mint.models import MTSignalsModel
+from mint.models.mtSignalsHistory import MTSignalsHistory
 from mint.models.mtSignalsModel import Waypoint
 from mint.models.utils import mtBlueprintParser as mtBp
 
@@ -215,6 +216,7 @@ class MTSignalConfigurator(QWidget):
             data_sources = []
 
         self._model = MTSignalsModel(blueprint=blueprint)
+        self._history = MTSignalsHistory(self._model, self)
 
         self._scsv_dir = remembered_folder(SIGNAL_SETS_FOLDER_KEY, scsv_dir)
         self.data_sources = data_sources
@@ -261,6 +263,8 @@ class MTSignalConfigurator(QWidget):
             widget.view().setMouseTracking(True)
             widget.view().viewport().setMouseTracking(True)
             widget.view().viewport().installEventFilter(self)
+            widget.view().commitStarted.connect(lambda: self._history.begin('Edit'))
+            widget.view().commitFinished.connect(self._history.end)
 
         self._tabs.currentChanged.connect(self.on_current_view_changed)
         # Set menu for configure columns button.
@@ -276,7 +280,7 @@ class MTSignalConfigurator(QWidget):
 
         self.selectVarDialog = VariableBrowser()
 
-        self.selectVarDialog.cmd_finish.connect(self.append_dataframe)
+        self.selectVarDialog.cmd_finish.connect(self.add_variables)
 
         self.selectModuleDialog = ModuleImporter()
 
@@ -298,6 +302,11 @@ class MTSignalConfigurator(QWidget):
         shortcut.activated.connect(self.copy_contents_to_clipboard)
         shortcut2 = QShortcut(QKeySequence("Ctrl+V"), self)
         shortcut2.activated.connect(self.paste_contents_from_clipboard)
+        # Only while working in the table: the canvas has its own Undo and Redo.
+        for key, slot in ((QKeySequence("Ctrl+Z"), self.undo), (QKeySequence("Ctrl+Y"), self.redo)):
+            history_shortcut = QShortcut(key, self)
+            history_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            history_shortcut.activated.connect(slot)
 
     def on_current_view_changed(self, index: int):
         current_view = self.item_widgets[index]
@@ -411,13 +420,15 @@ class MTSignalConfigurator(QWidget):
         file = QFileDialog.getOpenFileName(self, "Open SCSV", dir=self._scsv_dir, filter='*.scsv')
         if file and file[0]:
             self._picked_signal_set(file[0])
-            self.import_scsv(file[0])
+            with self._history.edit('Open signal set'):
+                self.import_scsv(file[0])
 
     def on_append(self):
         file = QFileDialog.getOpenFileName(self, "Append SCSV", dir=self._scsv_dir, filter='*.scsv')
         if file and file[0]:
             self._picked_signal_set(file[0])
-            self.append_scsv(file[0])
+            with self._history.edit('Append signal set'):
+                self.append_scsv(file[0])
 
     def _picked_signal_set(self, file_name: str):
         """The next dialogs of a signal set, in this session and the next ones, open in the folder of `file_name`."""
@@ -436,24 +447,30 @@ class MTSignalConfigurator(QWidget):
         if not df.empty:
             self._model.append_dataframe(df)
 
+    def add_variables(self, df):
+        """The variables the variable search adds to the table."""
+        with self._history.edit('Add variables'):
+            self.append_dataframe(df)
+
     def append_pulse(self, pulses):
         current_tab_id = self._tabs.currentIndex()
         selected_ids = self._signal_item_widgets[current_tab_id].view().selectionModel().selectedIndexes()
         if not len(selected_ids):
             return
 
-        for idx in selected_ids:
-            new_idx = self._model.index(idx.row(), 7)
-            cur_pulses = self._model.data(new_idx, Qt.ItemDataRole.DisplayRole)
-            pulse_set = set(cur_pulses.replace(" ", "").split(",")) if cur_pulses else set()
-            # Check that the pulse is not already added
-            for pulse in pulses:
-                pulse_set.add(pulse)
+        with self._history.edit('Set pulse'):
+            for idx in selected_ids:
+                new_idx = self._model.index(idx.row(), 7)
+                cur_pulses = self._model.data(new_idx, Qt.ItemDataRole.DisplayRole)
+                pulse_set = set(cur_pulses.replace(" ", "").split(",")) if cur_pulses else set()
+                # Check that the pulse is not already added
+                for pulse in pulses:
+                    pulse_set.add(pulse)
 
-            final_text = ", ".join(pulse_set)
+                final_text = ", ".join(pulse_set)
 
-            # Add the pulse in the corresponding cells
-            self.set_bulk_contents(final_text, [new_idx])
+                # Add the pulse in the corresponding cells
+                self.set_bulk_contents(final_text, [new_idx])
 
     def insert_empty_rows(self, above: bool):
         current_tab_id = self._tabs.currentIndex()
@@ -461,14 +478,15 @@ class MTSignalConfigurator(QWidget):
             .selectedIndexes()  # type: List[QModelIndex()]
 
         total_rows = set(index.row() for index in selection)
-        if selection:
-            if above:
-                row_position = selection[0].row()
+        with self._history.edit('Insert rows'):
+            if selection:
+                if above:
+                    row_position = selection[0].row()
+                else:
+                    row_position = selection[-1].row() + 1
+                self._model.insertRows(row_position, len(total_rows), QModelIndex())
             else:
-                row_position = selection[-1].row() + 1
-            self._model.insertRows(row_position, len(total_rows), QModelIndex())
-        else:
-            self._model.insertRow(self._model.rowCount(QModelIndex()))
+                self._model.insertRow(self._model.rowCount(QModelIndex()))
 
     def remove_row(self):
         selected_rows = set()
@@ -476,8 +494,9 @@ class MTSignalConfigurator(QWidget):
         for idx in self._signal_item_widgets[current_tab_id].view().selectionModel().selectedIndexes():
             selected_rows.add(idx.row())
 
-        for row in sorted(selected_rows, reverse=True):
-            self._model.removeRow(row)
+        with self._history.edit('Remove rows'):
+            for row in sorted(selected_rows, reverse=True):
+                self._model.removeRow(row)
 
     def set_bulk_contents(self, text: str, indices: typing.List[QModelIndex]):
         self.busy.emit()
@@ -497,7 +516,8 @@ class MTSignalConfigurator(QWidget):
     def delete_contents(self):
         current_tab_id = self._tabs.currentIndex()
         selected_ids = self._signal_item_widgets[current_tab_id].view().selectionModel().selectedIndexes()
-        self.set_bulk_contents('', selected_ids)
+        with self._history.edit('Clear cells'):
+            self.set_bulk_contents('', selected_ids)
 
     def paste_contents_from_clipboard(self):
         current_tab_id = self._tabs.currentIndex()
@@ -515,7 +535,8 @@ class MTSignalConfigurator(QWidget):
         copy_cols = len(data[0])
         self.busy.emit()
         if len(data) == 1 and len(data[0]) == 1:
-            self.set_bulk_contents(text, selected_ids)
+            with self._history.edit('Paste'):
+                self.set_bulk_contents(text, selected_ids)
             return
 
         rows = set()
@@ -544,19 +565,20 @@ class MTSignalConfigurator(QWidget):
         top = 1 << 32
         bottom = 0
 
-        for col in range(min(columns), max(columns) + 1, copy_cols):
-            for row in range(min(rows), max(rows) + 1, copy_rows):
-                for i, line in enumerate(data):
-                    for j, value in enumerate(line):
-                        idx = self._model.createIndex(row + i, col + j)
-                        left = min(left, idx.column())
-                        right = max(right, idx.column())
-                        top = min(top, idx.row())
-                        bottom = max(bottom, idx.row())
-                        with self._model.activate_fast_mode():
-                            self._model.setData(idx, value, Qt.ItemDataRole.EditRole)
+        with self._history.edit('Paste'):
+            for col in range(min(columns), max(columns) + 1, copy_cols):
+                for row in range(min(rows), max(rows) + 1, copy_rows):
+                    for i, line in enumerate(data):
+                        for j, value in enumerate(line):
+                            idx = self._model.createIndex(row + i, col + j)
+                            left = min(left, idx.column())
+                            right = max(right, idx.column())
+                            top = min(top, idx.row())
+                            bottom = max(bottom, idx.row())
+                            with self._model.activate_fast_mode():
+                                self._model.setData(idx, value, Qt.ItemDataRole.EditRole)
 
-        self._model.dataChanged.emit(self._model.index(top, left), self._model.index(bottom, right))
+            self._model.dataChanged.emit(self._model.index(top, left), self._model.index(bottom, right))
         self.ready.emit()
 
     def copy_contents_to_clipboard(self):
@@ -610,6 +632,10 @@ class MTSignalConfigurator(QWidget):
 
         if not self._find_replace_dialog:
             self._find_replace_dialog = FindReplaceDialog(self, model=table_view)
+            # Its Replace selection is an edit of the table, which Ctrl+Z undoes.
+            replace = self._find_replace_dialog.replace_button.clicked
+            replace.disconnect(self._find_replace_dialog.replace_text)
+            replace.connect(self._replace)
             palette = table_view.palette()
             palette.setColor(QPalette.ColorRole.Highlight, palette.color(QPalette.ColorRole.Highlight))
             table_view.setPalette(palette)
@@ -618,6 +644,10 @@ class MTSignalConfigurator(QWidget):
         self._find_replace_dialog.show()
 
         self._find_replace_dialog.show()
+
+    def _replace(self):
+        with self._history.edit('Replace'):
+            self._find_replace_dialog.replace_text()
 
     def open_editor_mode(self):
         current_tab_id = self._tabs.currentIndex()
@@ -647,7 +677,8 @@ class MTSignalConfigurator(QWidget):
 
         def on_accept():
             new_text = text_edit.toPlainText()
-            model.setData(index, new_text, Qt.EditRole)
+            with self._history.edit('Editor mode'):
+                model.setData(index, new_text, Qt.EditRole)
             dlg.close()
 
         buttons.accepted.connect(on_accept)
@@ -659,6 +690,19 @@ class MTSignalConfigurator(QWidget):
         self.selectPulseDialog.flag = "table"
         self.selectPulseDialog.show()
         self.selectPulseDialog.activateWindow()
+
+    def undo(self):
+        """Ctrl+Z: undo the last edit of the table, unless a cell is being edited (its editor undoes its own typing)."""
+        if not self._editing():
+            self._history.undo()
+
+    def redo(self):
+        """Ctrl+Y: redo the last edit of the table undone, unless a cell is being edited."""
+        if not self._editing():
+            self._history.redo()
+
+    def _editing(self) -> bool:
+        return any(widget.view().state() == QAbstractItemView.State.EditingState for widget in self.item_widgets)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
@@ -781,6 +825,8 @@ class MTSignalConfigurator(QWidget):
         # 2. Model
         self._model.import_dict(input_dict.get('model') or input_dict)
         self.resize_views_to_contents()
+        # Ctrl+Z does not go back to the table of the workspace open before.
+        self._history.clear()
 
     def export_json(self):
         return json.dumps(self.export_dict())

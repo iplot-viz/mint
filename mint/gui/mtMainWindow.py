@@ -404,6 +404,8 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         self._moving_rows = False
         # The text each row had in the Stack, Row span and Col span it left, by what the text gives (see _text_back).
         self._texts_left = {}
+        # By the place of each plot removed, the Stack its rows had, by uid, the last removal last (see _take_out_rows).
+        self._removed_rows = {}
         self.sigCfgWidget.model.dataChanged.connect(lambda top_left, bottom_right, *_:
                                                     self._on_span_changed(top_left, bottom_right))
         # Also once a change is complete, as the workers above: a Draw reports the status of each row on its own.
@@ -1229,11 +1231,14 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
 
         imported = _Import(path, [waypt.func(*waypt.args, **waypt.kwargs) for waypt in path], file=file_path)
         self._align_imported_signals(imported)
+        if self.dataRangeSelector.is_relative_time():
+            self._import_in_the_current_window(imported)
         if self._draws_in_background():
             self._import_in_background(imported)
             return
 
-        # The loop below reads each workspace signal again, with the range it was saved with.
+        # The loop below reads each workspace signal again, with the range it was saved with (in relative time, that
+        # of its row).
         read_ahead = self._read_ahead(
             [signal for waypt, signal in zip(path, imported.signals) if self.sigCfgWidget.model.fetches_row(waypt.idx)]
             + self._old_signals(path, imported.own))
@@ -1296,6 +1301,37 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
                 imported.own.add(id(signal))
                 aligned.append(signal)
             plot.signals[stack] = aligned
+
+    def _import_in_the_current_window(self, imported: _Import):
+        """In relative time, give the signals of the workspace the range of their rows, and the axes of their plots the
+        range a Draw gives them, unless set in Preferences. The range they were saved with is long past: read again,
+        it would only show old data until the next refresh, and the data of now can fall outside the Y range of those."""
+        rows = defaultdict(list)  # (column, row) of a plot -> the waypoints of the rows it draws
+        for waypt, signal in zip(imported.path, imported.signals):
+            place = self._imported_place(waypt)
+            if place is None:
+                continue
+            rows[place].append(waypt)
+            saved = self._old_signal(waypt, imported.own)
+            if saved is not None:
+                saved.ts_start, saved.ts_end = signal.ts_start, signal.ts_end
+        for (col, row), waypts in rows.items():
+            plot = self.canvas.plots[col - 1][row - 1]
+            # As a Draw leaves them (see Axis.merge): to the data drawn, unless set in Preferences.
+            for y_axis in plot.axes[1]:
+                if not y_axis.limits_changed:
+                    y_axis.original_begin = y_axis.begin = None
+                    y_axis.original_end = y_axis.end = None
+            x_axis = plot.axes[0]
+            if x_axis.limits_changed:
+                continue
+            # As in _plot_of(): the axis spans the range of the rows, but for an x expression, that may not be time.
+            x_is_time = all(signal.x_expr == '${self}.time' for signals in plot.signals.values()
+                            for signal in signals if signal is not None)
+            starts = [waypt.ts_start for waypt in waypts if waypt.ts_start is not None]
+            ends = [waypt.ts_end for waypt in waypts if waypt.ts_end is not None]
+            x_axis.original_begin = x_axis.begin = min(starts) if x_is_time and starts else None
+            x_axis.original_end = x_axis.end = max(ends) if x_is_time and ends else None
 
     def _import_row(self, imported: _Import, i: int):
         """Check the row of the i-th waypoint of an import with its data, and put the signal it makes at the place of
@@ -2578,7 +2614,11 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         it as those of a plot do, and those of plots joined into one take the stacks they have there (see
         reserved_slots and iplotlib.core.layout.Arrangement.changes). The rows of each plot give it its rows and
         columns, also when a plot is split, as Unstack does. A row that goes back to a place or a span it had takes
-        back the text it had there (see _text_back)."""
+        back the text it had there (see _text_back). The rows of a plot removed lose their Stack (see
+        _take_out_rows)."""
+        changes = self._take_out_rows(changes)
+        if not changes:
+            return
         model = self.sigCfgWidget.model
         df = model.get_dataframe()
         uids = df[model.ROWUID_COLNAME]
@@ -2647,6 +2687,33 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
                     model.setData(model.createIndex(idx, df.columns.get_loc(column)), text, Qt.ItemDataRole.EditRole)
         finally:
             self._moving_rows = False
+
+    def _take_out_rows(self, changes: list) -> list:
+        """The rows of a plot removed from the canvas lose their Stack, which leaves them out of the Draw, and take
+        it back when the plot comes back, as on undo (see iplotlib.core.layout.removed). The other changes."""
+        model = self.sigCfgWidget.model
+        df = model.get_dataframe()
+        uids = list(df[model.ROWUID_COLNAME])
+        edits = []
+        for before, after in changes:
+            if after is None:
+                place = (before.row + 1, before.col + 1)
+                taken = {uids[idx]: str(value) for idx, value in enumerate(df['Stack']) if _stack_place(value) == place}
+                self._removed_rows.setdefault(place, []).append(taken)
+                edits += [(uids.index(uid), '') for uid in taken]
+            elif before is None:
+                taken = self._removed_rows.get((after.row + 1, after.col + 1))
+                if taken:
+                    edits += [(uids.index(uid), text) for uid, text in taken.pop().items() if uid in uids]
+        column = df.columns.get_loc('Stack')
+        # Edits that move the rows, not spans changed by hand (see _on_span_changed).
+        self._moving_rows = True
+        try:
+            for idx, text in edits:
+                model.setData(model.createIndex(idx, column), text, Qt.ItemDataRole.EditRole)
+        finally:
+            self._moving_rows = False
+        return [(before, after) for before, after in changes if before is not None and after is not None]
 
     def _text_back(self, uid, column: str, old, new: str, left=None, going=None) -> str:
         """`new`, or the text the row of `uid` had in `column` when it last left what `new` gives, so that a row that

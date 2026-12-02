@@ -73,6 +73,17 @@ def _said(check: typing.Callable[..., str], *args) -> str:
         return ""
 
 
+def _runs(rows: typing.List[int]) -> typing.List[typing.Tuple[int, int]]:
+    """The first row and the number of rows of each run of consecutive rows in `rows`, in ascending order."""
+    runs = []
+    for row in sorted(rows):
+        if runs and runs[-1][0] + runs[-1][1] == row:
+            runs[-1] = (runs[-1][0], runs[-1][1] + 1)
+        else:
+            runs.append((row, 1))
+    return runs
+
+
 class MTSignalsModel(QAbstractItemModel):
     SignalRole = Qt.ItemDataRole.UserRole + 10
 
@@ -426,6 +437,56 @@ class MTSignalsModel(QAbstractItemModel):
                                           ignore_index=True)
 
         self.layoutChanged.emit()
+
+    def row_keys(self) -> pd.Index:
+        """A key for each row that a sort, or rows added or removed around it, keep: its uid, and how many rows above
+        have the same, as the rows of some workspaces do."""
+        uids = self._table[self.ROWUID_COLNAME].astype(str)
+        return pd.Index(uids + '#' + uids.groupby(uids).cumcount().astype(str))
+
+    def snapshot(self) -> typing.Tuple[pd.DataFrame, pd.DataFrame]:
+        """A copy of the rows and of the marks of their cells, by row key (see restore_rows)."""
+        table, fails = self._table.copy(), self._table_fails.copy()
+        table.index = fails.index = self.row_keys()
+        return table, fails
+
+    def restore_rows(self, take: typing.Collection[str], rows: pd.DataFrame, fails: pd.DataFrame,
+                     order: typing.Sequence[str], cells: typing.Dict[str, typing.Dict[str, str]]):
+        """Undo or redo an edit of the table (see MTSignalsHistory): the rows of the keys in `take` go, `rows` come back
+        with the marks of their cells in `fails`, each after the row it followed in `order` (the keys of the table they
+        come from), and the cells in `cells`, by key and column, take back their text. A row taken out since, by an edit
+        that is not undone, stays out, and the other cells keep what was changed in them since."""
+        keys = list(self.row_keys())
+        for first, count in reversed(_runs([row for row, key in enumerate(keys) if key in take])):
+            self.removeRows(first, count)
+        present = set(self.row_keys())
+        runs, run, follows = [], [], None  # rows that come back together, after the row they follow
+        for key in order:
+            if key in present:
+                if run:
+                    runs.append((follows, run))
+                    run = []
+                follows = key
+            elif key in rows.index:
+                run.append(key)
+        if run:
+            runs.append((follows, run))
+        for follows, run in runs:
+            first = list(self.row_keys()).index(follows) + 1 if follows is not None else 0
+            self.insertRows(first, len(run))
+            self._table.iloc[first:first + len(run)] = rows.loc[run, self._table.columns].to_numpy()
+            self._table_fails.iloc[first:first + len(run)] = fails.loc[run, self._table_fails.columns].to_numpy()
+        where = {key: row for row, key in enumerate(self.row_keys())}
+        changed = [(where[key], column) for _, run in runs for key in run for column in (0, self.columnCount() - 1)]
+        for key, texts in cells.items():
+            if key in where:
+                for column, text in texts.items():
+                    self._table.iat[where[key], self._table.columns.get_loc(column)] = text
+                    changed.append((where[key], self._table.columns.get_loc(column)))
+        if changed:
+            rows_changed, columns_changed = zip(*changed)
+            self.dataChanged.emit(self.index(min(rows_changed), min(columns_changed)),
+                                  self.index(max(rows_changed), max(columns_changed)))
 
     def export_dict(self) -> dict:
         # 1. blueprint defines columns..
