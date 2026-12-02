@@ -158,7 +158,7 @@ A row whose data cannot be read, as when there are none in the range, draws its 
 
 ### 2.6 Export/Import workspace {#export-import-workspace}
 
-A workspace is a JSON file holding the table, the time settings and the plots, to reopen or share them. To save the workspace on screen, use *File > Export Workspace*; to open one, *File > Import Workspace*. Both open where the last workspace was imported or exported, in the next sessions too. A workspace exported before *Draw* imports its table, to draw.
+A workspace is a JSON file holding the table, the time settings and the plots, to reopen or share them. To save the workspace on screen, use *File > Export Workspace*; to open one, *File > Import Workspace*. Both open where the last workspace was imported or exported, in the next sessions too. A workspace exported before *Draw* imports its table, to draw. One saved in relative time opens on its span up to now: saved with the last 7 days, it shows the last 7 days, not those before it was saved, and its Y axes fit them unless set in *Preferences*.
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_10.png" alt="File menu with workspace import / export options" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 10. Export / Import workspace.</i></p>
 

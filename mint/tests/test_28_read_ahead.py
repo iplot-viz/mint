@@ -706,6 +706,104 @@ class ReadAheadTest(_MainWindowTestCase):
         self.assertLessEqual(set(progress_maxima), {0, 100})
         self.assertIn(100, progress_maxima)
 
+    @staticmethod
+    def _archive(asked: list) -> ExitStack:
+        """Data at all times, for any range, read here or by the workers of _PoolStub: each read adds its variable and
+        range to `asked`."""
+        def read(**params):
+            start, end = params['tsS'], params['tsE']
+            asked.append((params['varname'], start, end))
+            return dict(alias_map={'time': {'idx': 0, 'independent': True}, 'data': {'idx': 1}},
+                        d0=np.array([start, (start + end) // 2, end], dtype='int64'), d1=np.array([1.0, 2.0, 3.0]),
+                        d2=np.empty(0), d3=np.empty(0), d0_unit='', d1_unit='', d2_unit='', d3_unit='', isds=False)
+        stack = ExitStack()
+        stack.enter_context(patch.object(AccessHelper, '_request_data', side_effect=read))
+        stack.enter_context(patch(f'{__name__}._read_in_this_thread', side_effect=read))
+        return stack
+
+    def _saved_in_relative_time(self, saved_at: int, x=None, **x_axis) -> str:
+        """A workspace of two plots of the last day, saved in relative time at `saved_at` (ns since the epoch), with
+        `x` in the x column of their rows and `x_axis` in the properties of their x axes."""
+        AccessHelper.pool = None
+        rows = {'DS': ['csv', 'csv'], 'Variable': [VAR1, VAR2], 'Stack': ['1.1', '1.2'],
+                'Plot type': ['PlotXY', 'PlotXY']}
+        source = self._main_window(rows if x is None else dict(rows, x=x))
+        source.dataRangeSelector.import_dict({'mode': MTGenericAccessMode.RELATIVE_TIME, 'relative': 1,
+                                              'base': 86400, 'auto_refresh': 5})
+        with self._archive([]), patch.object(source.dataRangeSelector, 'get_time_now', lambda: saved_at):
+            source.draw_clicked()
+        workspace = source.export_dict()
+        for column in workspace['main_canvas']['plots']:
+            for plot in column:
+                plot['axes'][0].update(x_axis)
+        return self._workspace_file(workspace)
+
+    def _imported_now(self, path: str, now: int, asked: list = None) -> MTMainWindow:
+        win = self._main_window({'DS': [], 'Variable': [], 'Stack': [], 'Plot type': []})
+        with self._archive([] if asked is None else asked), \
+                patch.object(win.dataRangeSelector, 'get_time_now', lambda: now):
+            win.import_json(path)
+            _drawn_when_done(win)
+        return win
+
+    def test_a_workspace_saved_in_relative_time_shows_the_current_window(self):
+        # Saved a week ago: the range it was saved with is neither read nor shown, only the last day from now, read
+        # once by the workers for the row and the signal of the workspace.
+        day, now = 86400 * 10 ** 9, int(np.datetime64('2026-11-30T12:00', 'ns').astype('int64'))
+        path = self._saved_in_relative_time(now - 7 * day)
+        for pool in (None, _PoolStub()):
+            with self.subTest(pool=pool):
+                AccessHelper.pool = pool
+                asked = []
+                win = self._imported_now(path, now, asked)
+
+                self.assertEqual(set(asked), {(VAR1, now - day, now), (VAR2, now - day, now)})
+                if pool is not None:
+                    self.assertEqual(len({AccessHelper.request_key(params) for requests in pool.requests
+                                          for params in requests}), 2)
+                self.assertEqual([(plot.axes[0].begin, plot.axes[0].end) for column in win.canvas.plots
+                                  for plot in column], [(now - day, now)] * 2)
+                signals = win.canvasStack.currentWidget().get_signals(win.canvas)
+                self.assertEqual([(signal.x_data[0], signal.x_data[-1]) for signal in signals],
+                                 [(now - day, now)] * 2)
+
+    def test_in_relative_time_the_limits_set_in_preferences_stay_as_a_draw_keeps_them(self):
+        day, now = 86400 * 10 ** 9, int(np.datetime64('2026-11-30T12:00', 'ns').astype('int64'))
+        limits = (now - 8 * day, now - 7 * day)
+        win = self._imported_now(self._saved_in_relative_time(now - 7 * day, begin=limits[0], end=limits[1],
+                                                              limits_changed=True), now)
+
+        self.assertEqual([(plot.axes[0].begin, plot.axes[0].end) for column in win.canvas.plots for plot in column],
+                         [limits] * 2)
+
+    def test_in_relative_time_an_x_expression_leaves_its_axis_to_the_data_as_a_draw_does(self):
+        # Zoomed when saved. The range of the rows would not fit an x that may not be time: the drawn data set it.
+        day, now = 86400 * 10 ** 9, int(np.datetime64('2026-11-30T12:00', 'ns').astype('int64'))
+        path = self._saved_in_relative_time(now - 7 * day, x=['${self}.time + 1'] * 2, begin=now - 8 * day,
+                                            end=now - 7 * day)
+        win = self._imported_now(path, now)
+
+        self.assertEqual([(plot.axes[0].begin, plot.axes[0].end) for column in win.canvas.plots for plot in column],
+                         [(now - day + 1, now + 1)] * 2)
+
+    def test_in_relative_time_the_y_axes_fit_the_data_of_now_as_a_draw_does(self):
+        # Saved with the data of a week ago, between 100 and 200: the data of now (1 to 3) would fall outside. The
+        # second plot has its Y limits set in Preferences, which stay.
+        day, now = 86400 * 10 ** 9, int(np.datetime64('2026-11-30T12:00', 'ns').astype('int64'))
+        with open(self._saved_in_relative_time(now - 7 * day)) as f:
+            workspace = json.load(f)
+        then, limits = dict(begin=100.0, end=200.0, original_begin=100.0, original_end=200.0), (-5.0, 5.0)
+        first, second = [plot for column in workspace['main_canvas']['plots'] for plot in column]
+        first['axes'][1][0].update(then)
+        second['axes'][1][0].update(then, begin=limits[0], end=limits[1], limits_changed=True)
+        win = self._imported_now(self._workspace_file(workspace), now)
+
+        first, second = [plot.axes[1][0] for column in win.canvas.plots for plot in column]
+        self.assertTrue(0 < first.begin < 1 and 3 < first.end < 4, (first.begin, first.end))
+        self.assertEqual((second.begin, second.end), limits)
+        # Shown so at once, as after a Draw: no autoscale to undo.
+        self.assertFalse(win.canvasStack.currentWidget().can_undo())
+
     def test_draw_with_worker_threads(self):
         from iplotlib.data_access import AccessPool
         AccessHelper.pool = None
