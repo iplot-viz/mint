@@ -56,6 +56,14 @@ class ManualAnchorsTest(unittest.TestCase):
         # The section that hosts the runtime-injected catalogue must exist.
         self.assertIn("errors", _built_html_anchors())
 
+    def test_the_contents_of_the_help_read_the_titles_as_written(self):
+        # The titles are escaped in the HTML: "x and y don't match" isn't to show as "don&#x27;t".
+        from mint.gui.mtHelp import MTHelp, toc_entries
+        titles = [title for _, _, title in toc_entries(
+            MTHelp._inject_error_catalog(MANUAL_HTML.read_text(encoding="utf-8")))]
+        self.assertIn("x and y don't match", titles)
+        self.assertEqual([title for title in titles if re.search(r"&#?\w+;", title)], [])
+
     def test_every_wired_help_anchor_exists_in_html(self):
         anchors = _built_html_anchors()
         missing = WIRED_HELP_ANCHORS - anchors

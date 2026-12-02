@@ -96,13 +96,15 @@ class Voice:
         return f"{read}: {_listed(found)}. What should I do with them?"
 
     @staticmethod
-    def problems(missing, fixes: dict, invalid, sources, more: int = 0, x_fixes: Optional[dict] = None) -> str:
+    def problems(missing, fixes: dict, invalid, sources, more: int = 0, x_fixes: Optional[dict] = None,
+                 steps: Optional[dict] = None, focused: bool = False) -> str:
         """Why rows aren't drawn: a data source that isn't here first, with what to change it to, then other rows.
 
         missing: [(source, row names)]; fixes: {source: the one to use, or None}; invalid: [(row name, reason)];
-        x_fixes: {row name: the x that fits}, for those MINT can put right.
+        x_fixes: {row name: the x that fits}, for those MINT can put right; steps: {row name: what to do}, from the
+        error reference, for the others. focused: about the rows a message names, with `more` those it doesn't name.
         """
-        x_fixes = x_fixes or {}
+        x_fixes, steps = x_fixes or {}, steps or {}
         said = []
         here = f"the data sources here are {_listed(sources)}" if sources else "no data source is connected here"
         for source, names in missing:
@@ -115,17 +117,24 @@ class Voice:
                         f"Which one should {them} use?" if sources else "")
         # The reason is the Status of the row: a sentence of its own, which may say why after a colon.
         rows = [f"{name} isn't drawn. {reason.rstrip('.')}." +
-                (f" Shall I change its x to {x_fixes[name]}?" if name in x_fixes else "") for name, reason in invalid]
+                (f" Shall I change its x to {x_fixes[name]}?" if name in x_fixes else
+                 f" {steps[name].rstrip('.')}." if name in steps else "") for name, reason in invalid]
         if more:
             rows.append(f"{more} more {'row isn' if more == 1 else 'rows aren'}'t drawn either: the Status says why.")
         many = len(invalid) + more > 1
-        # Those whose change it offers are left out.
-        unfixed = len([name for name, _ in invalid if name not in x_fixes]) + (more if invalid else 0)
+        # Those whose change it offers, or what to do, are left out, and so are those not asked about.
+        unfixed = len([name for name, _ in invalid if name not in x_fixes and name not in steps]) + \
+            (more if invalid and not focused else 0)
         if unfixed and not missing:
             rows.append(f"Fix the cell{'s' if unfixed > 1 else ''} in red, then Draw.")
         lines = [" ".join(part for part in said if part)] + rows
         # Several rows, one line each.
         return ("\n" if many else " ").join(line for line in lines if line)
+
+    @staticmethod
+    def more_on(title: str) -> str:
+        """Opens the error reference of the manual at what a Status says."""
+        return f"More on: {title}"
 
     @staticmethod
     def change_source(old: str, new: str) -> str:

@@ -720,11 +720,170 @@ class AssistantFlowTest(unittest.TestCase):
         # An x that isn't a count of the values of y means something only the user knows.
         self._slider_drawn("${{self}}.time[:5]")
         self.ask("can you correct my expression", 'say "no model here"')
+        # What to do is the error reference's, which the suggestion opens.
         self.assertEqual(self.said[-1], "MAG-MCTB-F1:VAR1 isn't drawn. The x expression failed: it gives 5 values, and "
-                                        "each row of y has 11; x needs as many values as each row of y. Fix the cell "
-                                        "in red, then Draw.")
+                                        "each row of y has 11; x needs as many values as each row of y. To draw y "
+                                        "against the number of each value, write in x np.arange(np.size(${self}.data)), "
+                                        "or with a slider np.arange(np.shape(${self}.data)[-1]): np.size counts the "
+                                        "values of every row of y, and a slider draws one row at a time. If the row "
+                                        "has a y expression, put it in place of ${self}.data.")
         self.assertFalse(self.ctl._planned)
+        self.assertEqual(self.ctl._help_offer, {"More on: x and y don't match": "errors-x-y-mismatch"})
+        opened = []
+        self.ctl.workspace.open_help = opened.append
+        self.ask("More on: x and y don't match", 'say "no model here"')
+        self.assertEqual(opened, ["errors-x-y-mismatch"])
         self.assertEqual(self.engine.prompts, [])
+
+    def _slider_among_rows_that_fail(self, others=("a3a.a1a", "a1a.a2a", "a3a.a3a")):
+        """Lana's table: rows with the stacks a Replace with nothing to find left, then her plot with a slider whose x
+        counts every value of y, drawn for real. The x MINT puts right."""
+        import pandas as pd
+        rows = "np.outer(np.arange(1, 4), ${self}.data)"
+        if "draw" in vars(self.ctl.workspace):
+            del self.ctl.workspace.draw
+        model = self.win.sigCfgWidget.model
+        names = [f"MAG-MCTB-F1:VAR{i}" for i in range(2, 2 + len(others))]
+        model.set_dataframe(pd.DataFrame({
+            "DS": ["csv"] * (len(others) + 1), "Variable": names + ["MAG-MCTB-F1:VAR1"], "Stack": list(others) + ["9"],
+            "x": [""] * len(others) + [f"np.arange(np.size({rows}))"], "y": [""] * len(others) + [rows],
+            "z": [""] * len(others) + ["${self}.time[:3]"],
+            "Plot type": ["PlotXY"] * len(others) + ["PlotXYWithSlider"]}))
+        self.win.dataRangeSelector.import_dict({"mode": MTGenericAccessMode.PULSE_NUMBER,
+                                                "pulse_nb": ["ITER:MCTB-TEST/111"], "base": "Second(s)",
+                                                "t_start": "-5", "t_end": "4"})
+        self.ctl.workspace.draw()
+        last = len(others)
+        self.assertTrue(wait_until(lambda: self.win._drawing is None and
+                                   model.get_dataframe().at[last, "Status"] not in ("", "Ready", "Busy")))
+        return f"np.arange(np.shape({rows})[-1])"
+
+    def test_the_row_a_question_names_is_answered_before_the_others_that_fail(self):
+        # Lana's conversation, word for word but for the name of her row, last in a table where three rows fail too.
+        fix = self._slider_among_rows_that_fail()
+        why = ("MAG-MCTB-F1:VAR1 isn't drawn. The x expression failed: it gives 33 values, and each row of y has 11; "
+               f"x needs as many values as each row of y. Shall I change its x to {fix}?\n"
+               "3 more rows aren't drawn either: the Status says why.")
+        offer = {"Change the x of MAG-MCTB-F1:VAR1": f'xexpr r4 "{fix}"'}
+        self.ask("i have an issue i can't plot MAG-MCTB-F1:VAR1, can you help?", 'say "no model here"')
+        self.assertEqual(self.said[-1], why)
+        self.assertEqual(self.ctl._planned, offer)
+        # The model took this for thanks.
+        self.ask("no this one is ok i'm talking about this variable MAG-MCTB-F1:VAR1", 'say "You\'re welcome!"')
+        self.assertEqual(self.said[-1], why)
+        # And this, the lines of MINT's log, for a processing to do.
+        self.ask("i have an issue with MAG-MCTB-F1:VAR1, i have this error 2026-12-02 11:05:22 - WARNING - z and x "
+                 "expressions produced arrays of different lengths (z has 3 points, x has 33). 2026-12-02 11:05:22 - "
+                 "WARNING - Processing Error in variable/ expression='MAG-MCTB-F1:VAR1', "
+                 "x_expr='np.arange(np.size(${self}.data))': the x expression failed: it gives 33 values, and each row "
+                 "of y has 11; x needs as many values as each row of y", 'say "no model here"')
+        self.assertEqual(self.said[-1], why)
+        self.assertEqual(self.engine.prompts, [])
+        # "Yes" takes the x offered.
+        cards = self.ask("yes", 'say "no model here"')
+        self.assertEqual(self.ctl._cards[cards[0]]["proposal"].commands, [offer["Change the x of MAG-MCTB-F1:VAR1"]])
+        self.assertEqual(self.engine.prompts, [])
+
+    def test_a_row_named_by_a_request_to_fix_it_gets_its_x_at_once(self):
+        fix = self._slider_among_rows_that_fail()
+        cards = self.ask("can you fix MAG-MCTB-F1:VAR1?", 'say "no model here"')
+        self.assertEqual(self.ctl._cards[cards[0]]["proposal"].commands, [f'xexpr r4 "{fix}"'])
+        self.assertIn("MAG-MCTB-F1:VAR1 isn't drawn. The x expression failed: it gives 33 values, and each row of y has "
+                      "11; x needs as many values as each row of y. This x fits:", self.said)
+        cards = self.ask("could you correct the x expression of MAG-MCTB-F1:VAR1", 'say "no model here"')
+        self.assertEqual(self.ctl._cards[cards[0]]["proposal"].commands, [f'xexpr r4 "{fix}"'])
+        self.assertEqual(self.engine.prompts, [])
+
+    def test_of_two_rows_whose_x_mint_puts_right_the_one_named_is_the_one_changed(self):
+        import pandas as pd
+        rows = "np.outer(np.arange(1, 4), ${self}.data)"
+        if "draw" in vars(self.ctl.workspace):
+            del self.ctl.workspace.draw
+        model = self.win.sigCfgWidget.model
+        model.set_dataframe(pd.DataFrame({
+            "DS": ["csv", "csv"], "Variable": ["MAG-MCTB-F1:VAR1", "MAG-MCTB-F1:VAR2"], "Stack": ["1", "2"],
+            "x": [f"np.arange(np.size({rows}))"] * 2, "y": [rows] * 2, "z": ["${self}.time[:3]"] * 2,
+            "Plot type": ["PlotXYWithSlider"] * 2}))
+        self.win.dataRangeSelector.import_dict({"mode": MTGenericAccessMode.PULSE_NUMBER,
+                                                "pulse_nb": ["ITER:MCTB-TEST/111"], "base": "Second(s)",
+                                                "t_start": "-5", "t_end": "4"})
+        self.ctl.workspace.draw()
+        self.assertTrue(wait_until(lambda: self.win._drawing is None and
+                                   model.get_dataframe().at[1, "Status"].startswith("Processing|")))
+        cards = self.ask("can you fix MAG-MCTB-F1:VAR2?", 'say "no model here"')
+        self.assertEqual(self.ctl._cards[cards[0]]["proposal"].commands,
+                         [f'xexpr r2 "np.arange(np.shape({rows})[-1])"'])
+        # Naming neither, both are offered.
+        self.ask("can you correct my expression?", 'say "no model here"')
+        self.assertEqual(sorted(self.ctl._planned.values()),
+                         [f'xexpr r{i} "np.arange(np.shape({rows})[-1])"' for i in (1, 2)])
+        self.assertEqual(self.engine.prompts, [])
+
+    def test_a_request_to_fix_that_names_no_row_or_says_the_change_is_the_models(self):
+        self._slider_among_rows_that_fail()
+        # The only row MINT can put right isn't in plot 2.
+        for request in ("fix it", "can you fix the stacks?", "fix the expression of plot 2",
+                        "correct the expression of MAG-MCTB-F1:VAR1 to np.arange(11)"):
+            before = len(self.engine.prompts)
+            self.ask(request, 'say "model"')
+            self.assertEqual(len(self.engine.prompts), before + 1, request)
+
+    def test_a_row_named_that_draws_leaves_the_request_as_it_was(self):
+        self._slider_drawn("np.arange(np.size({rows}))")
+        # About the rows that fail, as before.
+        self.ask("what's wrong with MAG-MCTB-F1:VAR2?", 'say "no model here"')
+        self.assertTrue(self.said[-1].startswith("MAG-MCTB-F1:VAR1 isn't drawn."), self.said[-1])
+        self.assertEqual(self.engine.prompts, [])
+        # Fixing it, while another row fails, is the model's.
+        self.ask("fix MAG-MCTB-F1:VAR2", 'say "model"')
+        self.assertEqual(len(self.engine.prompts), 1)
+        # Nothing fails: the model's, as before.
+        self._slider_drawn("np.arange(np.shape({rows})[-1])")
+        for request in ("is there a problem showing MAG-MCTB-F1:VAR2 in log scale?", "fix MAG-MCTB-F1:VAR2"):
+            before = len(self.engine.prompts)
+            self.ask(request, 'say "model"')
+            self.assertEqual(len(self.engine.prompts), before + 1, request)
+
+    def test_a_row_whose_data_cant_be_read_says_what_to_do_and_where_the_help_tells_more(self):
+        import pandas as pd
+        if "draw" in vars(self.ctl.workspace):
+            del self.ctl.workspace.draw
+        model = self.win.sigCfgWidget.model
+        model.set_dataframe(pd.DataFrame({"DS": ["csv", "csv"], "Variable": ["MAG-MCTB-F1:VAR1", "MAG-MCTB-F1:NONE"],
+                                          "Stack": ["1", "2"]}))
+        self.win.dataRangeSelector.import_dict({"mode": MTGenericAccessMode.PULSE_NUMBER,
+                                                "pulse_nb": ["ITER:MCTB-TEST/111"], "base": "Second(s)",
+                                                "t_start": "-5", "t_end": "4"})
+        self.ctl.workspace.draw()
+        self.assertTrue(wait_until(lambda: self.win._drawing is None and
+                                   model.get_dataframe().at[1, "Status"].startswith("Data-Access|")))
+        self.ask("why is MAG-MCTB-F1:NONE empty?", 'say "no model here"')
+        self.assertEqual(self.said[-1], "MAG-MCTB-F1:NONE isn't drawn. No data could be read for it in this time "
+                                        "range. Try a wider time range, or a different range where you expect this "
+                                        "signal to have data.")
+        self.assertEqual(self.ctl._help_offer, {"More on: No data available for this signal":
+                                                "errors-no-data-in-interval"})
+        self.assertEqual(self.engine.prompts, [])
+
+    def test_pointing_at_a_row_is_the_models_unless_mint_just_told_why_rows_fail(self):
+        import pandas as pd
+        self._slider_drawn("np.arange(np.size({rows}))")
+        self.ask("i'm talking about MAG-MCTB-F1:VAR1", 'say "model"')
+        self.assertEqual(len(self.engine.prompts), 1)
+        # Right after, a row that draws, or none, is a request of its own.
+        self.ask("why are they red?", 'say "no model here"')
+        self.ask("i'm talking about MAG-MCTB-F1:VAR2", 'say "model"')
+        self.ask("why are they red?", 'say "no model here"')
+        self.ask("what about plotting them in log scale", 'say "model"')
+        self.assertEqual(len(self.engine.prompts), 3)
+        # Nor what MINT tells on its own as the panel opens: a data source that isn't here.
+        model = self.win.sigCfgWidget.model
+        model.set_dataframe(pd.concat([model.get_dataframe(), pd.DataFrame({"DS": ["imaspy"],
+                                                                            "Variable": ["MAG-MCTB-F1:VAR3"]})],
+                                      ignore_index=True))
+        self.assertTrue(self.ctl._tell_problems(on_open=True))
+        self.ask("i mean MAG-MCTB-F1:VAR1", 'say "model"')
+        self.assertEqual(len(self.engine.prompts), 4)
 
     def test_an_error_pasted_while_no_row_fails_is_not_searched_for_signals(self):
         self._slider_drawn("np.arange(np.shape({rows})[-1])")

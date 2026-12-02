@@ -3,6 +3,7 @@ import pkgutil
 import re
 import tempfile
 import typing
+from html import unescape
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
@@ -21,6 +22,13 @@ logger = setupLog.get_logger(__name__)
 
 _TOC_PATTERN = re.compile(r"<(h[23])\s+id=\"([^\"]+)\"[^>]*>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
 _TAG_PATTERN = re.compile(r"<[^>]+>")
+
+
+def toc_entries(html: str) -> typing.List[typing.Tuple[str, str, str]]:
+    """The headings of the manual for its table of contents: (h2 or h3, anchor, title as read, "don't" and not
+    "don&#x27;t")."""
+    return [(level, anchor, unescape(_TAG_PATTERN.sub("", raw_title)).strip())
+            for level, anchor, raw_title in _TOC_PATTERN.findall(html)]
 _ERRORS_MARKER = "<!-- AUTO_ERRORS -->"
 
 
@@ -219,8 +227,7 @@ class MTHelp(QMainWindow):
         self._toc.clear()
         self._toc_items_by_anchor.clear()
         current_h2: typing.Optional[QTreeWidgetItem] = None
-        for level, anchor, raw_title in _TOC_PATTERN.findall(html):
-            title = _TAG_PATTERN.sub("", raw_title).strip()
+        for level, anchor, title in toc_entries(html):
             if not title:
                 continue
             item = QTreeWidgetItem([title])

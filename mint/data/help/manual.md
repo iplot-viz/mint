@@ -351,7 +351,7 @@ Ask in plain English for processing, plot settings, signals or a time range. Ope
 - *shift MP0111 by 10 s*, *compare MP0111 with itself one hour earlier*: as the Shift of the DIST window.
 - *export the data*, *save a picture of the plots*, *save the workspace*: opens the window where you finish it.
 - *the same for MP0071*: repeats the last change on another signal.
-- *why are these red?*: says why rows aren't drawn, down to what is wrong in an expression, and offers to change a data source that isn't available here, or an x that has as many values as y. *Correct my expression*, or an error message pasted, gets the same answer.
+- *why are these red?*: says why rows aren't drawn, down to what is wrong in an expression, and offers to change a data source that isn't available here, or an x that has as many values as y; for what it can't change, what to do, with the error reference a click away. Naming a row (*why can't I plot TT01?*) answers for that row. *Correct my expression*, or an error message pasted, from a traceback or MINT's log, gets the same answer.
 - *disable FAST-TC0*, *show it again*: hides it from the plot as a click on its legend entry does, and back.
 - *what is the last value of MP0111?*, *how many samples per signal?*: the numbers of the data drawn.
 - *open the statistics*, *show the mini-map*, *open Search Vars*: opens them, or says what they are; *how do I add a ruler?* is answered from this manual.
