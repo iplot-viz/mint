@@ -12,7 +12,8 @@ from iplotLogging import setupLogger
 from mint.assistant import (check, commands, diagnose, doubt, features, files, followup, insight, manual, prompt,
                             recipes, record, when)
 from mint.assistant.actions import MAX_ADDED, ActionError, ApplyContext, MissingValue, Planner, Proposal, added_rows
-from mint.assistant.config import AssistantConfig, prompt_cache_dir, record_place, runtime_available, state_dir
+from mint.assistant.config import (AssistantConfig, prompt_cache_dir, record_pending_place, record_place,
+                                   runtime_available, state_dir)
 from mint.assistant.engine import BUSY, FAILED, LOADING, READY, ModelEngine
 from mint.assistant.models import KNOWN_MODELS, chat_format, few_shot, reads_files
 from mint.assistant.voice import Voice
@@ -263,6 +264,7 @@ class AssistantController(QObject):
         self._last_applied = None  # the card entry of the last change applied and not undone
         self._sized = False
         self._conversation = None  # its record, from its first entry (see _recorded)
+        self._told_kept_here = False  # the panel said once that the record is kept on this computer for now
         self._model_name = ""
         self._primed = True
         self._few_shot = True
@@ -302,8 +304,14 @@ class AssistantController(QObject):
         """The record of this conversation, made at its first entry, when where it goes is known."""
         if self._conversation is None:
             folder, shared = record_place(self.config)
-            self._conversation = record.Conversation(folder, self.config.record_key, shared)
+            self._conversation = record.Conversation(folder, self.config.record_key, shared, record_pending_place())
         return self._conversation
+
+    def _tell_if_kept_here(self, conversation: record.Conversation):
+        """Once a session, that the record waits on this computer until it can be encrypted."""
+        if conversation.kept_here and not self._told_kept_here:
+            self._told_kept_here = True
+            self.panel.add_assistant_message(self.voice.KEPT_HERE)
 
     def _release_model(self):
         """Closing the panel frees the memory the model takes; opening it again loads it in a few seconds."""
@@ -827,6 +835,7 @@ class AssistantController(QObject):
             return
         conversation = self._recorded()
         conversation.write_turn(f"{conversation.id}-t{self._turns}", request, snap, list(answer), by)
+        self._tell_if_kept_here(conversation)
 
     def _answer_card(self, card, text: str) -> bool:
         """"ok" or "no" to the card on screen, as its Apply or Dismiss; False when the text says something else."""
@@ -1213,6 +1222,7 @@ class AssistantController(QObject):
             conversation = self._recorded()
             conversation.write(f"{conversation.id}-{card_id}", outcome, entry["request"], entry["snap"],
                                entry["proposal"].commands)
+            self._tell_if_kept_here(conversation)
 
     def _apply(self, card_id, entry):
         proposal = entry["proposal"]

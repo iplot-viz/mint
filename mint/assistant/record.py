@@ -2,9 +2,11 @@
 
 Each conversation goes to a file of its own, named by when it started and a random id, with nothing in it that tells
 who asked. With the public key of the team (MINT_ASSISTANT_RECORD_KEY) the file is encrypted, and only the private key
-reads it (see read()). A folder shared by everyone (MINT_ASSISTANT_RECORD set to a folder) is only written encrypted.
+reads it (see read()). A folder shared by everyone (MINT_ASSISTANT_RECORD set to a folder) is only written encrypted: a
+conversation that can't be encrypted yet waits on this computer, and goes there encrypted later (see forward()).
 """
 import base64
+import contextlib
 import getpass
 import json
 import os
@@ -35,13 +37,19 @@ class RecordError(Exception):
 
 
 class Conversation:
-    """The record of one conversation, in ``folder``: nothing is written before its first entry, and nothing raises."""
+    """The record of one conversation, in ``folder``: nothing is written before its first entry, and nothing raises.
 
-    def __init__(self, folder: str, key_path: str = "", shared: bool = False):
+    One that should be encrypted and can't be, without the package cryptography or the key of the team, is kept as it
+    is in ``pending``, if given, until it can be (see forward()); the conversations kept there that can be encrypted
+    when this one starts go to ``folder`` first."""
+
+    def __init__(self, folder: str, key_path: str = "", shared: bool = False, pending: str = ""):
         self.id = uuid.uuid4().hex
-        self.folder, self.key_path, self.shared = folder, key_path, shared
+        self.folder, self.key_path, self.shared, self.pending = folder, key_path, shared, pending
         started = datetime.now(timezone.utc)
-        self.path = os.path.join(folder, f"{started:%Y%m%dT%H%M%SZ}-{self.id}.jsonl")
+        self.name = f"{started:%Y%m%dT%H%M%SZ}-{self.id}.jsonl"
+        self.path = os.path.join(folder, self.name)
+        self.kept_here = False  # kept in `pending`, until it can be encrypted
         self._seal = None  # (line) -> what is written for it, once the file is made
         # The file made, open until the conversation ends: others can write in a shared folder, and an entry must reach
         # this file whatever is put in its place under its name.
@@ -93,24 +101,83 @@ class Conversation:
             self._file = None
 
     def _make(self):
-        if self.key_path:
-            header, seal = _encryption(self.key_path)
-        elif self.shared:
-            raise RecordError(f"{self.folder} is shared, and only gets encrypted records: set the public key of the "
-                              f"team in MINT_ASSISTANT_RECORD_KEY")
-        else:
-            header, seal = "", (lambda line: line)
-        if not self.shared:  # a shared one is made by its admins: a mistyped name makes none
-            os.makedirs(self.folder, exist_ok=True)
+        folder, shared, kept_here = self.folder, self.shared, False
+        try:
+            header, seal = self._sealing()
+        except Exception as e:
+            if not self.pending:
+                raise
+            logger.warning(f"Assistant: this conversation is kept in {self.pending} until it can be encrypted: {e}")
+            folder, shared, header, seal, kept_here = self.pending, False, "", (lambda line: line), True
+            self.path = os.path.join(folder, self.name)
+        if not shared:  # a shared one is made by its admins: a mistyped name makes none
+            os.makedirs(folder, exist_ok=True)
+        if header and self.pending:
+            forward(self.pending, folder, self.key_path, shared)
         # In a shared folder the team reads the files, which only its private key opens. O_EXCL: a new file, never one
         # or a link someone put there first.
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644 if self.shared else 0o600)
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644 if shared else 0o600)
         self._file = os.fdopen(fd, "w", encoding="utf-8")
+        self.kept_here = kept_here
         if header:
             self._file.write(header + "\n")
             self._file.flush()
         self._size = len(header) + 1 if header else 0
         self._seal = seal
+
+    def _sealing(self):
+        """The first line of the file and what is written for each line after it."""
+        if self.key_path:
+            return _encryption(self.key_path)
+        if self.shared:
+            raise RecordError(f"{self.folder} is shared, and only gets encrypted records: set the public key of the "
+                              f"team in MINT_ASSISTANT_RECORD_KEY")
+        return "", (lambda line: line)
+
+
+def forward(pending: str, folder: str, key_path: str, shared: bool) -> int:
+    """Encrypt the conversations kept in ``pending`` into ``folder`` and take them out of ``pending``: how many went.
+    Nothing raises: one that can't go stays, for the next time."""
+    try:
+        names = sorted(name for name in os.listdir(pending) if NAME.fullmatch(name))
+    except OSError:
+        return 0
+    sent = 0
+    for name in names:
+        kept = os.path.join(pending, name)
+        try:
+            with open(kept, encoding="utf-8") as f:
+                # A line cut short when MINT stopped is left out.
+                lines = [line.strip() for line in f if isinstance(_json(line), dict)]
+            header, seal = _encryption(key_path)
+            text = header + "\n"
+            for line in map(seal, lines):
+                if len(text) + len(line) + 1 > MAX_BYTES:
+                    break
+                text += line + "\n"
+            path = os.path.join(folder, name)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644 if shared else 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+            except Exception:
+                # Not half there: it goes whole the next time.
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+                raise
+        except FileExistsError:
+            pass  # gone before, and its copy here was left
+        except Exception as e:
+            logger.warning(f"Assistant: the record {kept} stays here for now: {e}")
+            continue
+        try:
+            os.remove(kept)
+            sent += 1
+        except OSError as e:
+            logger.warning(f"Assistant: the record {kept} went to {folder}, but could not be removed from here: {e}")
+    if sent:
+        logger.info(f"Assistant: {sent} record(s) kept here until they could be encrypted went to {folder}")
+    return sent
 
 
 def anonymous(value):

@@ -260,6 +260,8 @@ class Voice:
 
     PENDING = "Press Enter to apply, or tell me what to change…"
     RECORDED = "What you ask here is kept for a while, without your name, to improve me."
+    KEPT_HERE = ("What you ask is kept on this computer for now, without your name: it can't be encrypted here yet "
+                 "(the log says why). It goes to the team the next time MINT can encrypt it.")
 
     @staticmethod
     def undid(title: str) -> str:
