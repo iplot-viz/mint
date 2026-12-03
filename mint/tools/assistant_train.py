@@ -1731,6 +1731,8 @@ def cmd_feedback(args):
         outcomes[entry.get("outcome")] = outcomes.get(entry.get("outcome"), 0) + 1
         if entry.get("outcome") != "applied" or not entry.get("commands"):
             continue
+        if any(command.split(maxsplit=1)[0] in commands.MINT_ONLY for command in entry["commands"] if command.strip()):
+            continue
         ws = entry["workspace"]
         key = f"f{len(workspaces)}"
         workspaces[key] = ws

@@ -118,6 +118,45 @@ def without_values(signal, defaults: dict) -> typing.Tuple[str, str]:
     return "", ""
 
 
+# What misfit() says x or y needs; the AI Assistant reads the first two in a Status to offer the x that fits.
+X_AS_Y = "x needs as many values as y"
+X_AS_ROWS = "x needs as many values as each row of y"
+Y_AS_X = "y needs as many values as x"
+ROWS_AS_X = "each row of y needs as many values as x"
+Y_ROWS_AS_X = "y needs as many rows as x has values"
+ONE_ROW = "with a slider, x is a single row with as many values as each row of y"
+X_SHAPE_OF_Y = "x needs the shape of y"
+
+
+def misfit(plot_type: str, x, y, column: str, x_is_time: bool = False) -> str:
+    """Why the x and y values of a signal can't be drawn together in a plot of plot_type, said of the x or y
+    (column) whose expression is to change; '' when they can, or when only drawing them can tell. Only what no canvas
+    draws: x needs a value for each value of y, of each column of y in a PlotXY, of each row of y with a slider.
+    x_is_time: x is the time of the signal, as the row gives no x expression."""
+    # Nothing to draw is drawn empty by some canvases.
+    if not isinstance(x, np.ndarray) or not isinstance(y, np.ndarray) or not x.size or not y.size:
+        return ""
+    gives = f"it is the time, with {x.size} values" if x_is_time else f"it gives {x.size} values"
+    if plot_type in ("PlotXY", ""):
+        if x.ndim == 1 and y.ndim == 1 and y.size != x.size:
+            return f"{gives}, and y has {y.size}; {X_AS_Y}" if column == "x" else \
+                f"it gives {y.size} values, and x has {x.size}; {Y_AS_X}"
+        if x.ndim == 1 and y.ndim == 2 and y.shape[0] != x.size:
+            return f"{gives}, and y has {y.shape[0]} rows; {Y_ROWS_AS_X}" if column == "x" else \
+                f"it gives {y.shape[0]} rows, and x has {x.size} values; {Y_ROWS_AS_X}"
+        if x.ndim == 2 and y.shape != x.shape:
+            has = f"{y.size} values" if y.ndim == 1 else f"{y.shape[0]} rows of {y.shape[1]} values" \
+                if y.ndim == 2 else "another shape"
+            return f"it gives {x.shape[0]} rows of {x.shape[1]} values, and y has {has}; {X_SHAPE_OF_Y}"
+    if plot_type == "PlotXYWithSlider" and y.ndim == 2:
+        if x.ndim == 1 and y.shape[1] != x.size:
+            return f"{gives}, and each row of y has {y.shape[1]}; {X_AS_ROWS}" if column == "x" else \
+                f"each of its rows has {y.shape[1]} values, and x has {x.size}; {ROWS_AS_X}"
+        if x.ndim == 2:
+            return f"it gives {x.shape[0]} rows of {x.shape[1]} values; {ONE_ROW}"
+    return ""
+
+
 def _what(value) -> str:
     if isinstance(value, tuple):
         return f"a tuple of {len(value)}"
