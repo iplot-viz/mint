@@ -145,6 +145,13 @@ def _places(df) -> typing.Dict[typing.Tuple[int, int], typing.Tuple[int, int]]:
     return places
 
 
+def _plot_types_of(variables: pd.DataFrame) -> set:
+    """The plot types of the variables of the variable search, as their rows plot them (see
+    MTSignalConfigurator.append_dataframe)."""
+    rows = rows_of_variables(variables)
+    return {value or 'PlotXY' for value in rows['Plot type']} if 'Plot type' in rows.columns else {'PlotXY'}
+
+
 def _canvas_of(places: dict) -> typing.Tuple[Canvas, dict]:
     """A canvas with a plot in each of these places, and the plot of each place: the plots of the table where a Draw
     puts them, to arrange the rows as the canvas arranges its plots (see iplotlib.core.layout)."""
@@ -2525,17 +2532,21 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         clash = self._plot_types_at(variables, drop_info.col, drop_info.row)
         if len(clash) > 1:
             # The plot would not be drawn, with the rows it had.
-            self.statusBar().showMessage(f"A plot can't mix {' and '.join(clash)}: drop them on an empty cell, apart.")
+            if len(_plot_types_of(variables)) > 1:
+                advice = "drag the waveforms and the other variables separately."
+            else:
+                them = 'it' if len(variables) == 1 else 'them'
+                advice = f"drop {them} on an empty cell or on a plot of the same type."
+            self.statusBar().showMessage(f"A plot can't mix {' and '.join(clash)}: {advice}")
             return
         variables['Stack'] = stack
         self.sigCfgWidget.append_dataframe(variables)
         self.draw_clicked()
 
     def _plot_types_at(self, variables: pd.DataFrame, col: int, row: int) -> list:
-        """The plot types the variables of the variable search would give the plot at (col, row) with those it has, as
-        their rows plot them (see MTSignalConfigurator.append_dataframe): a plot has a single one."""
-        rows = rows_of_variables(variables)
-        types = {value or 'PlotXY' for value in rows['Plot type']} if 'Plot type' in rows.columns else {'PlotXY'}
+        """The plot types the variables of the variable search would give the plot at (col, row) with those it has: a
+        plot has a single one."""
+        types = _plot_types_of(variables)
         plots = self.canvas.plots
         if 0 < col <= len(plots) and 0 < row <= len(plots[col - 1]) and plots[col - 1][row - 1] is not None:
             types.add(type(plots[col - 1][row - 1]).__name__)

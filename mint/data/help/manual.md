@@ -141,7 +141,7 @@ Complex layouts can be built by manipulating *Stack*, *Row span* and *Col span*,
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_07.png" alt="Example of a complex layout" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 7. Example of complex layout.</i></p>
 
-While working in the table, Ctrl+Z undoes its last edit (text typed, pasted, cleared or replaced, rows inserted or removed, variables added, a signal set opened or appended) and Ctrl+Y redoes it. Only the table changes: *Draw* plots it. The last 10 edits are kept, also after *Draw*; opening a workspace clears them.
+While working in the table, Ctrl+Z undoes its last edit (text typed, pasted, cleared or replaced, rows inserted or removed, variables added, a signal set opened or appended) and Ctrl+Y redoes it. Only the table changes: *Draw* plots it. An undo or redo that would put plots moved on the canvas since in the same place is not done, and the status bar says so. The last 10 edits are kept, also after *Draw*; opening a workspace clears them.
 
 ### 2.5 Draw, Stream {#draw-stream}
 

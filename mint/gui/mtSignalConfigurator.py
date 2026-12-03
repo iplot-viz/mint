@@ -240,6 +240,7 @@ class MTSignalConfigurator(QWidget):
 
         self._model = MTSignalsModel(blueprint=blueprint)
         self._history = MTSignalsHistory(self._model, self)
+        self._history.refused.connect(self.statusChanged)
 
         self._scsv_dir = remembered_folder(SIGNAL_SETS_FOLDER_KEY, scsv_dir)
         self.data_sources = data_sources
