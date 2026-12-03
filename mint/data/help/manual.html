@@ -423,7 +423,7 @@ $ mint
 </tr>
 <tr>
 <td><code>MINT_ASSISTANT_RECORD_KEY</code></td>
-<td>the public key of the team (<code>.pem</code>) the records are encrypted with; needed for a folder of the team, optional</td>
+<td>the public key of the team (<code>.pem</code>) the records are encrypted with; needed for a folder of the team, optional. A record that can't be encrypted yet (no key, or no Python package <code>cryptography</code>) waits on this computer, and goes to its folder encrypted the next time MINT can</td>
 </tr>
 </tbody>
 </table>

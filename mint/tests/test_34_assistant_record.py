@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -189,6 +190,71 @@ class ConversationRecordTest(unittest.TestCase):
         self.assertGreater(len(record.read(conversation.path)), 1)
 
 
+class PendingRecordTest(unittest.TestCase):
+    """A record that can't be encrypted, without the package cryptography or the key of the team, waits on this computer
+    as it is, and goes encrypted to its folder the next time a conversation can be."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.shared, self.pending = os.path.join(self.tmp.name, "shared"), os.path.join(self.tmp.name, "pending")
+        os.makedirs(self.shared)
+
+    def talk(self, request, key="") -> record.Conversation:
+        conversation = record.Conversation(self.shared, key, shared=True, pending=self.pending)
+        conversation.write_turn("t1", request, Snap(), ["process r1 smooth"], "model")
+        conversation.close()
+        return conversation
+
+    def test_without_the_key_of_the_team_it_waits_here(self):
+        conversation = self.talk("smooth the pirani")
+
+        self.assertTrue(conversation.kept_here)
+        self.assertEqual(os.listdir(self.shared), [])
+        self.assertEqual(os.listdir(self.pending), [conversation.name])
+        self.assertEqual([entry["request"] for entry in record.read(conversation.path)], ["smooth the pirani"])
+
+    @unittest.skipIf(cryptography is None, "cryptography is not installed")
+    def test_without_cryptography_it_waits_here_and_goes_encrypted_once_it_can(self):
+        private, public = record.new_key(os.path.join(self.tmp.name, "keys"))
+        missing = dict.fromkeys(("cryptography", "cryptography.hazmat", "cryptography.hazmat.primitives"))
+        with mock.patch.dict(sys.modules, missing):
+            waited = self.talk("smooth the pirani", public)
+        self.assertTrue(waited.kept_here)
+        self.assertEqual(os.listdir(self.shared), [])
+
+        now = self.talk("abs of the pirani", public)
+
+        self.assertFalse(now.kept_here)
+        self.assertEqual(os.listdir(self.pending), [])
+        self.assertEqual(sorted(os.listdir(self.shared)), sorted([waited.name, now.name]))
+        sent = os.path.join(self.shared, waited.name)
+        with open(sent, encoding="utf-8") as f:
+            self.assertNotIn("pirani", f.read())
+        self.assertEqual([entry["request"] for entry in record.read(sent, private)], ["smooth the pirani"])
+
+    @unittest.skipIf(cryptography is None, "cryptography is not installed")
+    def test_a_line_cut_short_when_mint_stopped_is_left_out(self):
+        private, public = record.new_key(os.path.join(self.tmp.name, "keys"))
+        waited = self.talk("smooth the pirani")
+        with open(waited.path, "a", encoding="utf-8") as f:
+            f.write('{"turn": "t2", "requ')
+
+        self.talk("abs of the pirani", public)
+
+        self.assertEqual([entry["request"] for entry in record.read(os.path.join(self.shared, waited.name), private)],
+                         ["smooth the pirani"])
+
+    @unittest.skipIf(cryptography is None, "cryptography is not installed")
+    def test_one_that_cant_go_stays_for_the_next_time(self):
+        _, public = record.new_key(os.path.join(self.tmp.name, "keys"))
+        waited = self.talk("smooth the pirani")
+        os.rmdir(self.shared)
+
+        self.assertEqual(record.forward(self.pending, self.shared, public, True), 0)
+        self.assertEqual(os.listdir(self.pending), [waited.name])
+
+
 @unittest.skipIf(ChatPanel is None, "iplotWidgets has no chat panel")
 class RecordNoticeTest(unittest.TestCase):
 
@@ -227,6 +293,23 @@ class RecordNoticeTest(unittest.TestCase):
         self.ctl.config.record = False
         self.ctl.set_visible(True)
         self.assertNotIn(Voice.RECORDED, self.said)
+
+    def test_the_panel_says_once_that_what_is_asked_waits_on_this_computer(self):
+        shared = os.path.join(self.tmp.name, "shared")
+        os.makedirs(shared)
+        self.ctl.config.record_folder = shared  # and no key of the team
+
+        self.ctl._record_turn("smooth the pirani", ["process r1 smooth"])
+        self.ctl._record_turn("abs of the pirani", ["process r1 abs"])
+
+        self.assertEqual(self.said.count(Voice.KEPT_HERE), 1)
+        self.assertEqual(os.listdir(shared), [])
+        self.assertEqual(len(os.listdir(os.path.join(state_dir(), "records", "pending"))), 1)
+
+    def test_nothing_is_said_of_it_when_the_record_goes_where_it_should(self):
+        self.ctl._record_turn("smooth the pirani", ["process r1 smooth"])
+
+        self.assertNotIn(Voice.KEPT_HERE, self.said)
 
 
 @unittest.skipIf(cryptography is None, "cryptography is not installed")

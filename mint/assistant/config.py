@@ -113,6 +113,12 @@ def record_place(config: AssistantConfig):
     return os.path.join(state_dir(), "records"), False
 
 
+def record_pending_place() -> str:
+    """The folder of this user on this computer where the records that can't be encrypted yet wait to be (see
+    record.forward)."""
+    return os.path.join(state_dir(), "records", "pending")
+
+
 def prompt_cache_dir():
     """A private folder on the local disk for the cached prompt state, or None.
 
