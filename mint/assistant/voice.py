@@ -1,5 +1,6 @@
 """Fixed sentences around the cards: on a CPU every word the model writes costs time."""
 from datetime import datetime, timezone
+from typing import Optional
 
 # A card is a proposal, not something done: the openers say so.
 OPENERS = ("Here's what I'd do.", "Got it. Here's the change.", "Okay, how does this look?", "This should do it.")
@@ -95,11 +96,15 @@ class Voice:
         return f"{read}: {_listed(found)}. What should I do with them?"
 
     @staticmethod
-    def problems(missing, fixes: dict, invalid, sources, more: int = 0) -> str:
+    def problems(missing, fixes: dict, invalid, sources, more: int = 0, x_fixes: Optional[dict] = None,
+                 steps: Optional[dict] = None, focused: bool = False) -> str:
         """Why rows aren't drawn: a data source that isn't here first, with what to change it to, then other rows.
 
-        missing: [(source, row names)]; fixes: {source: the one to use, or None}; invalid: [(row name, reason)].
+        missing: [(source, row names)]; fixes: {source: the one to use, or None}; invalid: [(row name, reason)];
+        x_fixes: {row name: the x that fits}, for those MINT can put right; steps: {row name: what to do}, from the
+        error reference, for the others. focused: about the rows a message names, with `more` those it doesn't name.
         """
+        x_fixes, steps = x_fixes or {}, steps or {}
         said = []
         here = f"the data sources here are {_listed(sources)}" if sources else "no data source is connected here"
         for source, names in missing:
@@ -111,19 +116,43 @@ class Voice:
             said.append(f"Shall I change {them} to {fix}?" if fix else
                         f"Which one should {them} use?" if sources else "")
         # The reason is the Status of the row: a sentence of its own, which may say why after a colon.
-        rows = [f"{name} isn't drawn. {reason.rstrip('.')}." for name, reason in invalid]
+        rows = [f"{name} isn't drawn. {reason.rstrip('.')}." +
+                (f" Shall I change its x to {x_fixes[name]}?" if name in x_fixes else
+                 f" {steps[name].rstrip('.')}." if name in steps else "") for name, reason in invalid]
         if more:
             rows.append(f"{more} more {'row isn' if more == 1 else 'rows aren'}'t drawn either: the Status says why.")
         many = len(invalid) + more > 1
-        if invalid and not missing:
-            rows.append(f"Fix the cell{'s' if many else ''} in red, then Draw.")
+        # Those whose change it offers, or what to do, are left out, and so are those not asked about.
+        unfixed = len([name for name, _ in invalid if name not in x_fixes and name not in steps]) + \
+            (more if invalid and not focused else 0)
+        if unfixed and not missing:
+            rows.append(f"Fix the cell{'s' if unfixed > 1 else ''} in red, then Draw.")
         lines = [" ".join(part for part in said if part)] + rows
         # Several rows, one line each.
         return ("\n" if many else " ").join(line for line in lines if line)
 
     @staticmethod
+    def more_on(title: str) -> str:
+        """Opens the error reference of the manual at what a Status says."""
+        return f"More on: {title}"
+
+    @staticmethod
     def change_source(old: str, new: str) -> str:
         return f"Change {old} to {new}"
+
+    @staticmethod
+    def change_x(name: str) -> str:
+        return f"Change the x of {name}"
+
+    @staticmethod
+    def x_that_fits(name: str, reason: str) -> str:
+        """Before the card with the x MINT puts right."""
+        return f"{name} isn't drawn. {reason.rstrip('.')}. This x fits:"
+
+    @staticmethod
+    def error_not_in_table() -> str:
+        return ("No row of the table fails now, so I can't tell what that error was about. When a row fails, its "
+                "Status says why, and I can explain it.")
 
     @staticmethod
     def data_summary(found, asked, undrawn=(), more: int = 0, unreadable=()) -> str:
@@ -260,6 +289,8 @@ class Voice:
 
     PENDING = "Press Enter to apply, or tell me what to change…"
     RECORDED = "What you ask here is kept for a while, without your name, to improve me."
+    KEPT_HERE = ("What you ask is kept on this computer for now, without your name: it can't be encrypted here yet "
+                 "(the log says why). It goes to the team the next time MINT can encrypt it.")
 
     @staticmethod
     def undid(title: str) -> str:

@@ -50,6 +50,21 @@
             "if_it_persists": "Save the workspace, attach the failing expression, and send both to MINT support. That is enough to reproduce and fix it."
         },
         {
+            "id": "x-y-mismatch",
+            "patterns": [
+                "^Processing\\|The [xy] expression failed: .*; (x needs as many values|y needs as many|each row of y needs as many values|with a slider, x is a single row|x needs the shape of y)"
+            ],
+            "title": "x and y don't match",
+            "manual_anchor": "errors-x-y-mismatch",
+            "summary": "The x and the y of this row can't be drawn together: x needs a value for each value of y. With a slider (PlotXYWithSlider), y has a row for each position of the slider, and x a value for each value of a row. The row isn't drawn; the other rows are.",
+            "what_to_do": [
+                "To draw y against the number of each value, write in x np.arange(np.size(${self}.data)), or with a slider np.arange(np.shape(${self}.data)[-1]): np.size counts the values of every row of y, and a slider draws one row at a time. If the row has a y expression, put it in place of ${self}.data.",
+                "If y comes out turned the other way, a row where a column should be, add .T at the end of the y expression.",
+                "The AI Assistant offers the x that fits, ready to apply, when x counts the values of y or is empty."
+            ],
+            "if_it_persists": "Send the row of the table and its Status to MINT support."
+        },
+        {
             "id": "no-data-sources",
             "patterns": [
                 "no data sources found"

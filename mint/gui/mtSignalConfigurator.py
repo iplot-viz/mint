@@ -181,6 +181,29 @@ def _row_predicate(row: pd.Series, aliases: list, blueprint: dict) -> typing.Tup
         return RowAliasType.Mixed, name, p, depends_on
 
 
+#: The data type the variable search gives an EPICS waveform, in the 'Type' of the variables it adds.
+WAVEFORM_TYPE = 'WAVEFORM'
+#: The row of a waveform: a curve per sample along its points, which the slider goes through. Its y is the default one,
+#: written out so that the row shows the three.
+WAVEFORM_ROW = {'Plot type': 'PlotXYWithSlider', 'x': 'np.arange(np.shape(${self}.data)[-1])', 'y': '${self}.data',
+                'z': '${self}.time'}
+
+
+def rows_of_variables(df: pd.DataFrame) -> pd.DataFrame:
+    """The rows of the table for the variables of the variable search, of the data type of each in its 'Type' if
+    given: those of a waveform plot it with a slider (see WAVEFORM_ROW)."""
+    if 'Type' not in df.columns:
+        return df
+    df = df.copy()
+    waveforms = df['Type'] == WAVEFORM_TYPE
+    if waveforms.any():
+        for column, value in WAVEFORM_ROW.items():
+            if column not in df.columns:
+                df[column] = ''
+            df.loc[waveforms, column] = value
+    return df.drop(columns='Type')
+
+
 def _own_alias_message(row_number: int, row: pd.Series, alias: str, blueprint: dict) -> str:
     """Where a row refers to its own alias, and what to write instead."""
     reference = Parser.marker_in + alias + Parser.marker_out
@@ -217,6 +240,7 @@ class MTSignalConfigurator(QWidget):
 
         self._model = MTSignalsModel(blueprint=blueprint)
         self._history = MTSignalsHistory(self._model, self)
+        self._history.refused.connect(self.statusChanged)
 
         self._scsv_dir = remembered_folder(SIGNAL_SETS_FOLDER_KEY, scsv_dir)
         self.data_sources = data_sources
@@ -444,8 +468,9 @@ class MTSignalConfigurator(QWidget):
         self.selectModuleDialog.activateWindow()
 
     def append_dataframe(self, df):
+        """Add to the table the variables of the variable search, as rows that plot each as its data type asks."""
         if not df.empty:
-            self._model.append_dataframe(df)
+            self._model.append_dataframe(rows_of_variables(df))
 
     def add_variables(self, df):
         """The variables the variable search adds to the table."""

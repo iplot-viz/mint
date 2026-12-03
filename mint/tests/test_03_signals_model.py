@@ -28,6 +28,7 @@ from iplotlib.core.signal import SignalXY
 from iplotlib.interface.iplotSignalAdapter import CachingAccessHelper, ParserHelper, Result, Stage, StatusInfo
 from iplotProcessing.tools import Parser
 
+from mint.gui.mtErrorCatalog import ErrorCatalog
 from mint.models.mtSignalsModel import MTSignalsModel
 from mint.tests.fixtures import write_csv_datasource_config
 from mint.tests.qAppSingleton import ensure_qapp
@@ -422,13 +423,15 @@ class TestExpressionSaysWhy(unittest.TestCase):
                                  "together with shapes (101,) (5,)")
         self.assertEqual(info['title'], 'Signal arrays have incompatible shapes')
 
-    def _read(self, y: str):
-        """The Status and the red cells of a row with ``y``, its data read and computed."""
+    def _read(self, y: str, x: str = '', plot_type: str = 'PlotXY'):
+        """The Status and the red cells of a row with ``y``, and ``x``, its data read and computed."""
         model = MTSignalsModel()
-        model.set_dataframe(pd.DataFrame({'DS': ['csv'], 'Variable': ['VAR'], 'Stack': ['1'], 'y': [y]}))
+        model.set_dataframe(pd.DataFrame({'DS': ['csv'], 'Variable': ['VAR'], 'Stack': ['1'], 'x': [x], 'y': [y],
+                                          'Plot type': [plot_type]}))
         ParserHelper.env.clear()
         ParserHelper.dict_result.clear()
-        signal = SignalXY(name='VAR', data_source='test', ts_start=_START, ts_end=_START + 10 ** 9, y_expr=y)
+        signal = SignalXY(name='VAR', data_source='test', ts_start=_START, ts_end=_START + 10 ** 9, y_expr=y,
+                          plot_type=plot_type, **({'x_expr': x} if x else {}))
         signal.uid = model.get_dataframe().at[0, 'uid']
         with mock.patch.object(CachingAccessHelper, 'get', return_value=_Reader()):
             model.update_signal_data(0, signal, fetch_data=True)
@@ -441,6 +444,39 @@ class TestExpressionSaysWhy(unittest.TestCase):
                          ("Processing|The y expression failed: it gives a tuple of 2, not an array of values", ['y']))
         self.assertEqual(self._read('mint_test_fits.slope_fit(${self}.time,${self}.data)[1]'),
                          ("Success|11 points", []))
+
+    def test_x_and_y_that_cant_be_drawn_together_say_why_before_the_canvas_draws_them(self):
+        rows = 'np.outer(np.arange(1, 4), ${self}.data)'
+        self.assertEqual(self._read(rows, f'np.arange(np.size({rows}))', 'PlotXYWithSlider'),
+                         ("Processing|The x expression failed: it gives 33 values, and each row of y has 11; x needs "
+                          "as many values as each row of y", ['x']))
+        # Drawn: how its Status counts the points of a slider row is iplotlib's.
+        status, fails = self._read(rows, f'np.arange(np.shape({rows})[-1])', 'PlotXYWithSlider')
+        self.assertTrue(status.startswith("Success|"), status)
+        self.assertEqual(fails, [])
+        # Only the y has an expression: it is the one to change.
+        self.assertEqual(self._read('${self}.data[:5]'),
+                         ("Processing|The y expression failed: it gives 5 values, and x has 11; y needs as many values "
+                          "as x", ['y']))
+        self.assertEqual(self._read('np.outer(${self}.data, np.arange(1, 4))'), ("Success|33 points", []))
+        with mock.patch('mint.models.mtSignalsModel.misfit', side_effect=RuntimeError('a bug')):
+            self.assertEqual(self._read(rows, f'np.arange(np.size({rows}))', 'PlotXYWithSlider'),
+                             ("Success|33 points", []), "judged as before")
+
+    def test_the_error_reference_explains_x_and_y_that_dont_match(self):
+        catalog = ErrorCatalog.instance()
+        for said in ["it gives 33 values, and each row of y has 11; x needs as many values as each row of y",
+                     "it gives 5 values, and y has 11; x needs as many values as y",
+                     "it gives 3 rows of 11 values; with a slider, x is a single row with as many values as each row "
+                     "of y", "it gives 3 rows of 11 values, and y has 11 values; x needs the shape of y"]:
+            with self.subTest(said=said):
+                self.assertEqual(catalog.match(f"Processing|The x expression failed: {said}")['id'], 'x-y-mismatch')
+        for said in ["each of its rows has 8000 values, and x has 599; each row of y needs as many values as x",
+                     "it gives 3 rows, and x has 11 values; y needs as many rows as x has values"]:
+            with self.subTest(said=said):
+                self.assertEqual(catalog.match(f"Processing|The y expression failed: {said}")['id'], 'x-y-mismatch')
+        self.assertIsNone(catalog.match("Processing|The y expression failed: it gives a tuple of 2, not an array of "
+                                        "values"))
 
 
 _START = 1_700_000_000_000_000_000

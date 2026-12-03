@@ -113,7 +113,7 @@ To overlay several pulses, separate their IDs with commas. *Search*, next to the
 
 Above the variable table: *Open*, *Append* and *Save Signal Sets* (the table as a file), which open where the last signal set was opened or saved, in the next sessions too; *Hide/Show columns*; *Search Vars* to browse the variables of each data source; *Load new module* to add a Python module for use in expressions. Selecting a module in that window shows what it offers, from its documentation: its submodules and their functions, how each is called and what it does; click a function for its whole documentation. After changing the file of a module of yours, select it there and click *Reload selected module*: MINT imports it again, with your other modules, as their files are now, without restarting, and the next *Draw* computes the signals with the new code. *Clear selected module* takes a module out of MINT the same way.
 
-In the variable search window, the number of variables found is shown next to the search bar; double-click a node to expand all its children, or to collapse it again. For data sources with a controls metadata server (`controlsmetadata` key in the data sources file), the *Synoptic variables* check box lists the variables shown on the HMI, each with its unit in square brackets, data type and description. With it checked, the search also looks in the description and the unit: several words find the variables that have them all, in any order (`magnet temperature [K]`); a unit in square brackets (`[K]`) keeps only the variables in that unit, alone or with more words (`[K] temperature`); a word in capitals is matched as written, so `mass flow VAC` finds the mass flows of the VAC variables, not those that only mention a vacuum. Drag variables from the tree, or from the list on its right, onto the canvas to plot them where you drop them (see <a href="#plotting-area">Plotting area</a>).
+In the variable search window, the number of variables found is shown next to the search bar; double-click a node to expand all its children, or to collapse it again. An EPICS waveform, whose samples are arrays, is listed as one variable of type `WAVEFORM`; added to the table, its row plots it with a slider (*Plot type* `PlotXYWithSlider`, *x* `np.arange(np.shape(${self}.data)[-1])`, *y* `${self}.data`, *z* `${self}.time`), on a plot of its own: dropped on a plot of another type, or with other variables, it is not added and the status bar says why. For data sources with a controls metadata server (`controlsmetadata` key in the data sources file), the *Synoptic variables* check box lists the variables shown on the HMI, each with its unit in square brackets, data type and description. With it checked, the search also looks in the description and the unit: several words find the variables that have them all, in any order (`magnet temperature [K]`); a unit in square brackets (`[K]`) keeps only the variables in that unit, alone or with more words (`[K] temperature`); a word in capitals is matched as written, so `mass flow VAC` finds the mass flows of the VAC variables, not those that only mention a vacuum. Drag variables from the tree, or from the list on its right, onto the canvas to plot them where you drop them (see <a href="#plotting-area">Plotting area</a>).
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_06.png" alt="Icons and buttons above the variable table" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 6. Icons / buttons above the variable table.</i></p>
 
@@ -141,7 +141,7 @@ Complex layouts can be built by manipulating *Stack*, *Row span* and *Col span*,
 
 <p style="text-align:center;margin:14px 0;line-height:100%;"><img src="image_07.png" alt="Example of a complex layout" style="border:1px solid #ccc;"/><br/><i style="color:#555;font-size:90%;">Figure 7. Example of complex layout.</i></p>
 
-While working in the table, Ctrl+Z undoes its last edit (text typed, pasted, cleared or replaced, rows inserted or removed, variables added, a signal set opened or appended) and Ctrl+Y redoes it. Only the table changes: *Draw* plots it. The last 10 edits are kept, also after *Draw*; opening a workspace clears them.
+While working in the table, Ctrl+Z undoes its last edit (text typed, pasted, cleared or replaced, rows inserted or removed, variables added, a signal set opened or appended) and Ctrl+Y redoes it. Only the table changes: *Draw* plots it. An undo or redo that would put plots moved on the canvas since in the same place is not done, and the status bar says so. The last 10 edits are kept, also after *Draw*; opening a workspace clears them.
 
 ### 2.5 Draw, Stream {#draw-stream}
 
@@ -351,7 +351,7 @@ Ask in plain English for processing, plot settings, signals or a time range. Ope
 - *shift MP0111 by 10 s*, *compare MP0111 with itself one hour earlier*: as the Shift of the DIST window.
 - *export the data*, *save a picture of the plots*, *save the workspace*: opens the window where you finish it.
 - *the same for MP0071*: repeats the last change on another signal.
-- *why are these red?*: says why rows aren't drawn, down to what is wrong in an expression, and offers to change a data source that isn't available here.
+- *why are these red?*: says why rows aren't drawn, down to what is wrong in an expression, and offers to change a data source that isn't available here, or an x that has as many values as y; for what it can't change, what to do, with the error reference a click away. Naming a row (*why can't I plot TT01?*) answers for that row. *Correct my expression*, or an error message pasted, from a traceback or MINT's log, gets the same answer.
 - *disable FAST-TC0*, *show it again*: hides it from the plot as a click on its legend entry does, and back.
 - *what is the last value of MP0111?*, *how many samples per signal?*: the numbers of the data drawn.
 - *open the statistics*, *show the mini-map*, *open Search Vars*: opens them, or says what they are; *how do I add a ruler?* is answered from this manual.
@@ -368,7 +368,7 @@ It runs on this computer, without network. Closing the panel frees the memory th
 | `MINT_ASSISTANT_THREADS` | CPU threads, optional (up to 4 by default) |
 | `MINT_ASSISTANT_SHA256` | SHA-256 of a model file MINT does not know yet, optional |
 | `MINT_ASSISTANT_RECORD` | `1` to keep on this computer what you ask, what it answers and whether you apply each card, to retrain the assistant with; a folder of the team to keep them there, encrypted; optional |
-| `MINT_ASSISTANT_RECORD_KEY` | the public key of the team (`.pem`) the records are encrypted with; needed for a folder of the team, optional |
+| `MINT_ASSISTANT_RECORD_KEY` | the public key of the team (`.pem`) the records are encrypted with; needed for a folder of the team, optional. A record that can't be encrypted yet (no key, or no Python package `cryptography`) waits on this computer, and goes to its folder encrypted the next time MINT can |
 
 With the record on, the panel says so when it first opens. What is kept from each run of MINT goes to a file of its own, up to 1 MB, named by when it began and a random id, with neither the name of the user nor their folders in it. In a folder of the team, the owner of each file is still its user: everyone should be able to add files to it and read it, and only the team can decrypt them. The team takes the files out of it as it reads them.
 
@@ -446,7 +446,7 @@ MINT can't reach the server, can't find the variable, or finds no data in the ti
 
 #### Processing {#cat-processing}
 
-An expression fails, or the signals can't be lined up before plotting. Most often the signals have different numbers of samples and can't be combined, or the expression gives a single number, or a function gives a tuple, instead of a signal. Mixing envelope and non-envelope signals also fails. The row isn't drawn, and the cell of the expression that fails turns red: *Variable*, *x*, *y* or *z*. The Status cell says which expression failed and what it said (*Processing|The y expression failed: ...*); hover it for an explanation.
+An expression fails, or the signals can't be lined up before plotting. Most often the signals have different numbers of samples and can't be combined, or the expression gives a single number, or a function gives a tuple, instead of a signal, or x hasn't as many values as y (as each row of y, with a slider). Mixing envelope and non-envelope signals also fails. The row isn't drawn, the other rows are, and the cell of the expression that fails turns red: *Variable*, *x*, *y* or *z*. The Status cell says which expression failed and what it said (*Processing|The y expression failed: ...*); hover it for an explanation.
 
 #### Export {#cat-export}
 

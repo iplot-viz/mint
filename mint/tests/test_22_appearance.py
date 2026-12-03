@@ -26,6 +26,8 @@ from iplotlib.core.display import DisplayScale
 from iplotlib.interface.iplotSignalAdapter import AccessHelper
 import mint.gui.mtAppearance as appearance
 from mint.app.createApp import APPLICATION, ORGANIZATION, application_settings
+from mint.assistant.config import AssistantConfig
+from mint.assistant.controller import AssistantController
 from mint.gui.mtAppearance import (MTAppearanceMenu, QT_SCALE_KEY, SCALE_KEY, STYLE_KEY, THEME_KEY,
                                    THEME_NONE, THEMES, apply_style, apply_theme, ask_x_server,
                                    base_font_pt, choose_ui_scale, is_dark, restore_appearance,
@@ -36,6 +38,11 @@ from mint.models.accessModes.mtGeneric import MTGenericAccessMode
 from mint.models.utils import mtBlueprintParser
 from mint.tests.fixtures import write_csv_datasource_config
 from mint.tests.qAppSingleton import ensure_qapp
+
+try:
+    from iplotWidgets.chatPanel import ChatPanel
+except ImportError:  # an iplotWidgets without the chat panel
+    ChatPanel = None
 
 
 class SettingsSandbox(unittest.TestCase):
@@ -329,6 +336,33 @@ class ToolBarIconsThemeTest(SettingsSandbox):
         QApplication.processEvents()
         for name, icon in icons.items():
             self.assertLess(max(self._lightness(icon())), 128, f"{name}: dark again")
+
+
+@unittest.skipIf(ChatPanel is None, "iplotWidgets has no chat panel")
+class AssistantPanelThemeTest(SettingsSandbox):
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        AppDataAccess.initialize(write_csv_datasource_config())
+        AccessHelper.da = AppDataAccess.get_data_access()
+
+    def test_the_assistant_takes_the_colours_of_a_theme_chosen_while_it_is_open(self):
+        # From Light to Dark, it stayed light under a light title: its own style sheet, set again while that of Light
+        # coloured it, made those colours the ones Qt gave it back once Light was gone.
+        win = MTMainWindow(Canvas(), AccessHelper.da, {"range": {"mode": MTGenericAccessMode.TIME_RANGE,
+                                                                 "value": ["", ""]}},
+                           app_version='test', data_sources=AccessHelper.da.get_connected_data_source_names(),
+                           blueprint=mtBlueprintParser.DEFAULT_BLUEPRINT, impl='matplotlib')
+        self.addCleanup(win.close)
+        panel = AssistantController(win, AssistantConfig(enabled=True), ChatPanel).panel
+        self.addCleanup(panel.deleteLater)
+        panel.show()
+        apply_theme('Light')
+        apply_theme('Dark')
+        QApplication.processEvents()
+        self.assertTrue(is_dark(panel.palette()))
+        self.assertGreater(panel._title.palette().color(QPalette.ColorRole.WindowText).lightness(), 128)
 
 
 class UiScaleTest(SettingsSandbox):

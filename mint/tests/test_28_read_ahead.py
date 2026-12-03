@@ -18,6 +18,7 @@ import pandas as pd
 from PySide6.QtCore import QCoreApplication, QTimer, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMessageBox
 from iplotDataAccess.appDataAccess import AppDataAccess
 from iplotlib.core.canvas import Canvas
 from iplotlib.qt.gui.iplotQtCanvas import IplotQtCanvas
@@ -219,6 +220,23 @@ class ReadAheadTest(_MainWindowTestCase):
         for name in reference:
             self.assertGreater(len(reference[name]), 0)
             np.testing.assert_array_equal(drawn[name], reference[name])
+
+    def test_a_waveform_with_no_data_in_the_range_leaves_its_place_and_the_other_plots_are_drawn(self):
+        # A plot with a slider and nothing to go through cannot be drawn: it stopped the Draw.
+        rows = {'DS': ['csv'] * 3, 'Variable': [VAR1, 'NO-SUCH-VAR', VAR2], 'Stack': ['1', '2', '3'],
+                'x': ['', 'np.arange(np.shape(${self}.data)[-1])', ''], 'z': ['', '${self}.time', ''],
+                'Plot type': ['PlotXY', 'PlotXYWithSlider', 'PlotXY']}
+        for pool in (None, _PoolStub()):
+            with self.subTest(in_the_background=pool is not None):
+                AccessHelper.pool = pool
+                win = self._main_window(rows)
+                with patch.object(QMessageBox, 'exec', side_effect=AssertionError("told an error")):
+                    win.draw_clicked()
+                    _drawn_when_done(win)
+
+                self.assertIsNone(win._drawing)
+                self.assertEqual([[type(plot).__name__ if plot else None for plot in column]
+                                  for column in win.canvas.plots], [['PlotXY', None, 'PlotXY']])
 
     def test_rows_that_are_not_read_are_not_read_in_the_background(self):
         AccessHelper.pool = pool = _PoolStub()
@@ -524,6 +542,45 @@ class ReadAheadTest(_MainWindowTestCase):
         self.assertIsNone(win._drawing)
         self.assertEqual(win.canvasStack.currentWidget()._parser.pending_places, {})
         self.assertEqual(win.statusBar().currentMessage(), 'Ready.')
+
+    def _slider_between_two_plots(self, x: str) -> MTMainWindow:
+        """A window that drew, reading in the background, a plot with a slider of rows of y between two plots."""
+        rows = 'np.outer(np.arange(1, 4), ${self}.data)'
+        AccessHelper.pool = _PoolStub()
+        win = self._main_window({'DS': ['csv'] * 3, 'Variable': [VAR2, VAR1, 'MAG-MCTB-F1:VAR3'],
+                                 'Stack': ['1', '2', '3'], 'x': ['', x.format(rows=rows), ''], 'y': ['', rows, ''],
+                                 'z': ['', '${self}.time[:3]', ''],
+                                 'Plot type': ['PlotXY', 'PlotXYWithSlider', 'PlotXY']})
+        win.draw_clicked()
+        return _drawn_when_done(win)
+
+    def _drawn_labels(self, win) -> list:
+        return [signal.label for signal in win.canvasStack.currentWidget().get_signals(win.canvas) if signal.lines]
+
+    def test_a_row_whose_x_and_y_dont_match_is_left_out_and_the_draw_goes_on(self):
+        win = self._slider_between_two_plots('np.arange(np.size({rows}))')
+
+        self.assertEqual(_status(win)[1], 'Processing|The x expression failed: it gives 33 values, and each row of y '
+                                          'has 11; x needs as many values as each row of y')
+        self.assertEqual(self._drawn_labels(win), [f'{VAR2}:{PULSE_ID}', f'MAG-MCTB-F1:VAR3:{PULSE_ID}'])
+        self.assertIsNone(win._drawing)
+        self.assertEqual(win.canvasStack.currentWidget()._parser.pending_places, {})
+        self.assertEqual(win.statusBar().currentMessage(), 'Ready.')
+
+    def test_a_row_whose_alias_others_use_is_read_for_them_whatever_its_own_x_and_y(self):
+        # Its y alone doesn't fit its time, but the rows that use it read its signal, not its x and y.
+        rows = {'DS': ['csv'] * 3, 'Variable': [VAR1, '${a} + 1', VAR2], 'Alias': ['a', 'b', ''],
+                'Stack': ['', '1', '2'], 'y': ['${self}.data[:5]', '', '${a}.data * 2'],
+                'Plot type': ['PlotXY'] * 3}
+        for pool in (None, _PoolStub()):
+            with self.subTest(pool=pool):
+                AccessHelper.pool = pool
+                win = self._main_window(rows)
+                win.draw_clicked()
+                _drawn_when_done(win)
+
+                self.assertEqual(_status(win), ['Success|11 points'] * 3)
+                self.assertEqual(self._drawn_labels(win), [f'b:{PULSE_ID}', f'{VAR2}:{PULSE_ID}'])
 
     def _import_of_a_row_out_of_the_grid(self, failure: Exception = None):
         """A window that imported, reading in the background, a workspace with a row added to the table after its
