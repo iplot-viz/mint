@@ -919,15 +919,21 @@ class WaveformFromTheVariableSearchTest(unittest.TestCase):
         # That plot would not be drawn, with the rows it had.
         win = _drawn_window(self, ['1'])
         tree = win.sigCfgWidget.selectVarDialog.tree
-        for where, variables in (((1, 1), [VARS[3]]), ((1, 2), [VARS[3], VARS[4]])):
+        # The message says what to do: on another plot or cell alone, or apart from the variables of other plots.
+        for where, variables, advice in (
+                ((1, 1), [VARS[3]], "drop it on an empty cell or on a plot of the same type."),
+                ((1, 1), [VARS[2], VARS[3]], "drop them on an empty cell or on a plot of the same type."),
+                ((1, 2), [VARS[3], VARS[4]], "drag the waveforms and the other variables separately.")):
             with self.subTest(where=where, variables=variables):
                 before = _table(win)
-                with _dragging(win, variables, {VARS[3]: 'WAVEFORM'}), patch.object(win, 'draw_clicked') as draw:
+                waveforms = {VARS[2]: 'WAVEFORM', VARS[3]: 'WAVEFORM'}
+                with _dragging(win, variables, waveforms), patch.object(win, 'draw_clicked') as draw:
                     win.on_drop_plot(DropInfo(*where, None, tree))
 
                 self.assertEqual(_table(win), before)
                 draw.assert_not_called()
-                self.assertIn('PlotXY and PlotXYWithSlider', win.statusBar().currentMessage())
+                self.assertEqual(win.statusBar().currentMessage(),
+                                 f"A plot can't mix PlotXY and PlotXYWithSlider: {advice}")
                 self.assertIsNotNone(_plot_with(win, VARS[0]))
 
 
