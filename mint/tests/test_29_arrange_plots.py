@@ -69,11 +69,12 @@ def _plot_with(win, variable):
 
 
 @contextmanager
-def _dragging(win, variables: list):
-    """The variable search with these variables of the CSV data source selected, as a drag from it takes them."""
+def _dragging(win, variables: list, types: dict = None):
+    """The variable search with these variables of the CSV data source selected, as a drag from it takes them, of the
+    data types given by name."""
     browser = win.sigCfgWidget.selectVarDialog
-    items = [SimpleNamespace(has_child=lambda: False, get_table_variable_str=lambda name=name: name)
-             for name in variables]
+    items = [SimpleNamespace(has_child=lambda: False, get_table_variable_str=lambda name=name: name,
+                             data_type=(types or {}).get(name, '')) for name in variables]
     indexes = [SimpleNamespace(internalPointer=lambda item=item: item) for item in items]
     with patch.object(browser.tree, 'selectedIndexes', return_value=indexes), \
             patch.object(browser, 'get_current_source', return_value=SimpleNamespace(name='csv')):
@@ -866,6 +867,67 @@ class ArrangePlotsTest(unittest.TestCase):
 
         for signal in win.canvasStack.currentWidget().get_signals(win.canvas):
             np.testing.assert_array_equal(np.asarray(signal.y_data), drawn[signal.name])
+
+
+class WaveformFromTheVariableSearchTest(unittest.TestCase):
+    """The variable search tells the data type of the variables it adds: a waveform, whose samples are arrays, gets
+    the row that plots it with a slider, through the list, the tree and their buttons."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = ensure_qapp()
+        write_csv_datasource_config()
+        AppDataAccess.initialize()
+        AccessHelper.da = AppDataAccess.get_data_access()
+
+    def _added(self, how: str) -> list:
+        """Plot type, x, y and z of the rows of a waveform and of a value added from the variable search."""
+        win = _drawn_window(self, ['1'])
+        browser = win.sigCfgWidget.selectVarDialog
+        types = {VARS[3]: 'WAVEFORM', VARS[4]: 'DOUBLE'}
+        with patch.object(win, 'draw_clicked'):
+            if how == 'button':
+                browser.cmd_finish.emit(pd.DataFrame({'DS': ['csv', 'csv'], 'Variable': list(types),
+                                                      'Type': list(types.values())}))
+            elif how == 'list':
+                if 'Type' not in browser.tableView.model.dataframe.columns:
+                    self.skipTest("the installed iplotWidgets does not list the data type of the variables")
+                for name, data_type in types.items():
+                    browser.tableView.model.add_row(['csv', name, data_type])
+                # Each on an empty cell of its own: they can't share a plot.
+                for listed, cell in enumerate(((1, 2), (2, 1))):
+                    browser.tableView.selectRow(listed)
+                    win.on_drop_plot(DropInfo(*cell, None, browser.tableView))
+            else:
+                for name, cell in zip(types, ((1, 2), (2, 1))):
+                    with _dragging(win, [name], types):
+                        win.on_drop_plot(DropInfo(*cell, None, browser.tree))
+        df = win.sigCfgWidget.model.get_dataframe()
+        self.assertNotIn('Type', df.columns)
+        return [tuple(df[column].iloc[i] for column in ('Variable', 'Plot type', 'x', 'y', 'z'))
+                for i in range(len(df)) if df['Variable'].iloc[i] in types]
+
+    def test_a_waveform_added_from_the_variable_search_is_plotted_with_a_slider(self):
+        for how in ('button', 'list', 'tree'):
+            with self.subTest(how):
+                self.assertEqual(self._added(how), [
+                    (VARS[3], 'PlotXYWithSlider', 'np.arange(np.shape(${self}.data)[-1])', '', '${self}.time'),
+                    (VARS[4], '', '', '', '')])
+
+    def test_a_waveform_dropped_where_it_would_share_a_plot_of_another_type_is_not_added(self):
+        # That plot would not be drawn, with the rows it had.
+        win = _drawn_window(self, ['1'])
+        tree = win.sigCfgWidget.selectVarDialog.tree
+        for where, variables in (((1, 1), [VARS[3]]), ((1, 2), [VARS[3], VARS[4]])):
+            with self.subTest(where=where, variables=variables):
+                before = _table(win)
+                with _dragging(win, variables, {VARS[3]: 'WAVEFORM'}), patch.object(win, 'draw_clicked') as draw:
+                    win.on_drop_plot(DropInfo(*where, None, tree))
+
+                self.assertEqual(_table(win), before)
+                draw.assert_not_called()
+                self.assertIn('PlotXY and PlotXYWithSlider', win.statusBar().currentMessage())
+                self.assertIsNotNone(_plot_with(win, VARS[0]))
 
 
 @unittest.skipUnless(layout is not None and hasattr(IplotQtCanvas, 'plotsArranged'),
