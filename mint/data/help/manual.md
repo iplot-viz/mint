@@ -368,7 +368,7 @@ It runs on this computer, without network. Closing the panel frees the memory th
 | `MINT_ASSISTANT_THREADS` | CPU threads, optional (up to 4 by default) |
 | `MINT_ASSISTANT_SHA256` | SHA-256 of a model file MINT does not know yet, optional |
 | `MINT_ASSISTANT_RECORD` | `1` to keep on this computer what you ask, what it answers and whether you apply each card, to retrain the assistant with; a folder of the team to keep them there, encrypted; optional |
-| `MINT_ASSISTANT_RECORD_KEY` | the public key of the team (`.pem`) the records are encrypted with; needed for a folder of the team, optional |
+| `MINT_ASSISTANT_RECORD_KEY` | the public key of the team (`.pem`) the records are encrypted with; needed for a folder of the team, optional. A record that can't be encrypted yet (no key, or no Python package `cryptography`) waits on this computer, and goes to its folder encrypted the next time MINT can |
 
 With the record on, the panel says so when it first opens. What is kept from each run of MINT goes to a file of its own, up to 1 MB, named by when it began and a random id, with neither the name of the user nor their folders in it. In a folder of the team, the owner of each file is still its user: everyone should be able to add files to it and read it, and only the team can decrypt them. The team takes the files out of it as it reads them.
 
