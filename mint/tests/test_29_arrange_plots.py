@@ -911,7 +911,8 @@ class WaveformFromTheVariableSearchTest(unittest.TestCase):
         for how in ('button', 'list', 'tree'):
             with self.subTest(how):
                 self.assertEqual(self._added(how), [
-                    (VARS[3], 'PlotXYWithSlider', 'np.arange(np.shape(${self}.data)[-1])', '', '${self}.time'),
+                    (VARS[3], 'PlotXYWithSlider', 'np.arange(np.shape(${self}.data)[-1])', '${self}.data',
+                     '${self}.time'),
                     (VARS[4], '', '', '', '')])
 
     def test_a_waveform_dropped_where_it_would_share_a_plot_of_another_type_is_not_added(self):
