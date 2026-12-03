@@ -15,6 +15,9 @@ logger = setupLogger.get_logger(__name__)
 
 
 CANVAS_IMPLS = ('matplotlib', 'pyqt')
+#: The organization and application names of the QApplication, which its settings are kept under.
+ORGANIZATION = "ITER"
+APPLICATION = "MINT"
 
 DEFAULT_DATA_ACCESS_WORKERS = 2
 MAX_DATA_ACCESS_WORKERS = 8
@@ -88,51 +91,23 @@ def create_app(argv=None) -> (QApplication, Namespace):
     args = parser.parse_args()
 
     # Both of these are read once, when the QApplication is constructed, so
-    # they have to be set here rather than in entryPoint.
+    # they have to be set here rather than in entryPoint. A --ui-scale applies to this run only and is not persisted.
     apply_hidpi_policy()
-    _export_qt_scale_factor(args)
+    from mint.gui.mtAppearance import restore_appearance, start_ui_scale
+    start_ui_scale(args.ui_scale, application_settings())
 
     qApp = QApplication(argv)
-    qApp.setApplicationName("MINT")
+    qApp.setApplicationName(APPLICATION)
     qApp.setApplicationVersion(__version__)
     qApp.setOrganizationDomain("www.iter.org")
-    qApp.setOrganizationName("ITER")
+    qApp.setOrganizationName(ORGANIZATION)
 
     # must come after the organization/application names are set: QSettings depends on them
-    from mint.gui.mtAppearance import (apply_ui_scale, remember_detected_qt_scale,
-                                       restore_appearance)
     restore_appearance()
-    if args.ui_scale is not None:
-        # A command-line factor applies to this run only and is not persisted.
-        apply_ui_scale(args.ui_scale, persist=False)
-    else:
-        # The screen can only be queried now that the QApplication exists, so a
-        # newly detected factor takes effect at the next start.
-        qApp.pending_ui_scale = remember_detected_qt_scale()
-
     return qApp, args
 
 
-def _export_qt_scale_factor(args):
-    """Put QT_SCALE_FACTOR in the environment before Qt reads it.
-
-    Qt reads it once, at QGuiApplication construction, and it is the only
-    lever that scales fonts, style primitives, icons and spacing together:
-    scaling the application font afterwards leaves radio indicators, check
-    boxes and scroll bars at their pixel size. Anything already in the
-    environment wins, so a launcher script or a site profile stays in control.
-    """
-    if args.ui_scale is not None:
-        from iplotlib.core.display import MODE_FIXED, parse_scale_setting
-        mode, value = parse_scale_setting(args.ui_scale)
-        if mode == MODE_FIXED and abs(value - 1.0) > 1e-6 and not os.environ.get('QT_SCALE_FACTOR'):
-            os.environ['QT_SCALE_FACTOR'] = f"{value:g}"
-            return
-    # Named explicitly: QSettings() takes the organization and application
-    # names from the QApplication, which does not exist yet.
-    settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
-                         "ITER", "MINT")
-    from mint.gui.mtAppearance import startup_qt_scale_factor
-    factor = startup_qt_scale_factor(settings)
-    if factor:
-        os.environ['QT_SCALE_FACTOR'] = factor
+def application_settings() -> QSettings:
+    """The settings QSettings() gives once the QApplication is built, before it is: those of the same format, which
+    is not IniFormat on Windows (the registry) nor on Linux (MINT.conf)."""
+    return QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope, ORGANIZATION, APPLICATION)

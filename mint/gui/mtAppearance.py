@@ -4,14 +4,17 @@
 
 import os
 import pkgutil
+import re
+import sys
 import typing
 
 from PySide6.QtGui import QAction, QActionGroup, QColor, QGuiApplication, QPalette
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QMenu, QStyleFactory, QWidget
+from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QStyleFactory, QWidget
 
-from iplotlib.core.display import (DisplayScale, MODE_AUTO, MODE_FIXED, MODE_OFF,
-                                   parse_scale_setting)
+from iplotlib.core.display import (DisplayScale, DPI_DEADBAND, ENV_SCALE, MODE_AUTO, MODE_FIXED, MODE_OFF,
+                                   PLAUSIBLE_DPI, REFERENCE_DPI, clamp, parse_scale_setting, remote_session_markers,
+                                   scale_from_metrics)
 from iplotLogging import setupLogger as setupLog
 
 logger = setupLog.get_logger(__name__)
@@ -19,8 +22,8 @@ logger = setupLog.get_logger(__name__)
 STYLE_KEY = 'appearance/style'
 THEME_KEY = 'appearance/theme'
 SCALE_KEY = 'appearance/ui_scale'
-#: Factor exported as QT_SCALE_FACTOR at the next start. Per user and machine
-#: (QSettings), never in a workspace: the screen is what varies, not the plot.
+#: Where MINT kept a factor for the next start before 1.6.0. No longer read: each start works the scale out (see
+#: start_ui_scale), and a stale one is removed.
 QT_SCALE_KEY = 'appearance/qt_scale_factor'
 #: What applies until the user picks otherwise.
 DEFAULT_SCALE = MODE_AUTO
@@ -29,8 +32,7 @@ DEFAULT_SCALE = MODE_AUTO
 #: differs between machines sharing the same settings file.
 _base_font_pt = None  # type: typing.Optional[float]
 
-#: Offered in the menu. 'Auto' sizes the plot text from the screen and leaves
-#: the widget font to the platform.
+#: Offered in the menu. 'Auto' fits the screen in use (see start_ui_scale).
 SCALE_CHOICES = (
     ('Auto', MODE_AUTO),
     ('100% (off)', MODE_OFF),
@@ -40,78 +42,186 @@ SCALE_CHOICES = (
     ('200%', '2.0'),
 )
 
-#: Callables invoked after the scale changes, so open canvases can rebuild.
-#: A registry rather than a signal because the Appearance menu is parented to
-#: the menu bar and has no handle on the main window.
-_scale_listeners = []  # type: typing.List[typing.Callable[[float], None]]
+#: What a session sets for Qt to scale its windows: MINT leaves the scale to it.
+_SESSION_SCALING = ('QT_SCALE_FACTOR', 'QT_SCREEN_SCALE_FACTORS', 'QT_FONT_DPI')
+#: The height of a 4K desktop: on a remote session, the only one Auto scales (see auto_scale).
+UHD_HEIGHT = 2160
+#: Atoms every X server predefines: the property holding the X resources of the session, and its type.
+_ATOM_RESOURCE_MANAGER = 23
+_ATOM_STRING = 31
+
+#: The UI scale this run started with (see start_ui_scale): a choice made since applies from the next start.
+_choice_at_start = None  # type: typing.Optional[str]
+#: The factor Qt applies to the whole window in this run, set by MINT or by the session; None when the system scales
+#: it and MINT the plots (see _apply_scale_of_this_run).
+_window_factor = None  # type: typing.Optional[float]
 
 
-def startup_qt_scale_factor(settings=None) -> typing.Optional[str]:
-    """The QT_SCALE_FACTOR to export before the QApplication is built.
+def start_ui_scale(requested: typing.Optional[str], settings: QSettings) -> typing.Optional[float]:
+    """Set the scale of the whole window for this run, before the QApplication is built: Qt reads QT_SCALE_FACTOR
+    only then, and it is the only lever that scales everything alike: fonts, icons, check boxes, scroll bars,
+    spacing and plots.
 
-    Qt reads it once, at QGuiApplication construction, and it is the only
-    lever that scales everything alike: fonts, style primitives (radio
-    indicators, check boxes, scroll bars), icons and spacing. Scaling the
-    application font reaches the fonts only.
-
-    None when there is nothing to set: no stored factor, a factor of 1, or a
-    QT_SCALE_FACTOR already in the environment, which wins.
+    The scale is IPLOT_UI_SCALE, else ``requested`` (--ui-scale), else the choice of View > Appearance > UI scale in
+    ``settings``, the settings of the application (Auto if none). Auto measures the screen on X11, where nothing
+    else scales the window, as on CODAC and SDCC; elsewhere the system does, and MINT leaves it to it. A scale the
+    session sets for Qt wins. Returns the factor of the window, None when the system scales it.
     """
-    if os.environ.get('QT_SCALE_FACTOR'):
-        return None
-    settings = QSettings() if settings is None else settings
-    stored = settings.value(QT_SCALE_KEY)
-    if not stored:
-        return None
-    try:
-        factor = float(stored)
-    except (TypeError, ValueError):
-        logger.warning(f"Ignoring invalid {QT_SCALE_KEY}={stored!r}")
+    global _choice_at_start, _window_factor
+    if settings.contains(QT_SCALE_KEY):
         settings.remove(QT_SCALE_KEY)
-        return None
-    if abs(factor - 1.0) < 1e-6:
-        return None
-    return f"{factor:g}"
+    _choice_at_start = str(os.environ.get(ENV_SCALE) or requested or settings.value(SCALE_KEY, DEFAULT_SCALE))
+    session = [name for name in _SESSION_SCALING if os.environ.get(name)]
+    if session:
+        _window_factor = _number(os.environ.get('QT_SCALE_FACTOR'), 1.0)
+        logger.info(f"UI scale left to {', '.join(session)}, set by the session")
+        return _window_factor
+    mode, value = parse_scale_setting(_choice_at_start)
+    if mode == MODE_FIXED:
+        factor, reason = clamp(value), "chosen"
+    elif mode == MODE_OFF:
+        factor, reason = 1.0, "off"
+    else:
+        metrics = x11_screen_metrics()
+        if metrics is None:
+            _window_factor = None
+            return None
+        factor, reason = auto_scale(metrics)
+    _window_factor = factor
+    if factor != 1.0:
+        os.environ['QT_SCALE_FACTOR'] = f"{factor:g}"
+    logger.info(f"UI scale {factor:g} for the whole window ({reason})")
+    return factor
 
 
-def remember_detected_qt_scale() -> typing.Optional[float]:
-    """Store the factor detected for this screen, for Qt to use from the next
-    start: a screen can only be queried once the QApplication exists, and by
-    then Qt has read QT_SCALE_FACTOR.
+def auto_scale(metrics: dict) -> typing.Tuple[float, str]:
+    """The scale Auto gives a screen that nothing else scales, and why. A desktop that scales (Xft.dpi) is left to
+    Qt. A local screen that tells its size gets its pixel density, as iplotlib works it out. A remote one (NoMachine,
+    SSH) doesn't tell it, and only a 4K desktop gets 2: a wide one 1440 pixels high is a 27 to 34 inch screen that
+    needs none."""
+    logical = float(metrics.get('logical_dpi') or 0.0)
+    if logical >= REFERENCE_DPI * DPI_DEADBAND:
+        return 1.0, f"the desktop scales it, Xft.dpi {logical:g}"
+    remote = metrics.get('remote_markers') or []
+    physical = float(metrics.get('physical_dpi') or 0.0)
+    if not remote and PLAUSIBLE_DPI[0] <= physical <= PLAUSIBLE_DPI[1]:
+        return scale_from_metrics(metrics)
+    width, height = int(metrics.get('width_px') or 0), int(metrics.get('height_px') or 0)
+    factor = 2.0 if height >= UHD_HEIGHT else 1.0
+    why = f"remote session ({', '.join(remote)})" if remote else "no screen size reported"
+    return factor, f"{why}; {width}x{height} -> {factor:g}"
 
-    Returns the detected factor when it differs from the one in effect, None
-    otherwise.
-    """
-    if os.environ.get('QT_SCALE_FACTOR'):
-        # Set by the session or a launcher: leave it alone.
+
+def x11_screen_metrics() -> typing.Optional[dict]:
+    """What auto_scale needs to know of the screen, asked to the X server before Qt starts: None where Qt won't draw
+    on X11 (Windows, macOS, Wayland, offscreen) or the server can't be asked."""
+    platform = os.environ.get('QT_QPA_PLATFORM', '')
+    display = os.environ.get('DISPLAY', '')
+    if (not sys.platform.startswith('linux') or not display or (platform and not platform.startswith('xcb'))
+            or (not platform and os.environ.get('WAYLAND_DISPLAY'))):
         return None
-    scale = DisplayScale.instance()
-    if scale.mode != MODE_AUTO:
-        return None
-    detected = scale.factor()
-    settings = QSettings()
-    previous = settings.value(QT_SCALE_KEY)
-    settings.setValue(QT_SCALE_KEY, f"{detected:g}")
     try:
-        in_effect = float(previous) if previous else 1.0
-    except (TypeError, ValueError):
-        in_effect = 1.0
-    if abs(detected - in_effect) < 1e-6:
+        width, height, width_mm, resources = ask_x_server(display)
+    except Exception as e:
+        logger.info(f"UI scale: the X server could not tell the size of the screen ({e}), so only the plots follow it")
         return None
-    logger.info(f"Detected a UI scale of {detected:g} ({scale.reason}); "
-                f"it will be applied from the next start")
-    return detected
+    return {
+        'available': True,
+        'device_pixel_ratio': 1.0,
+        'logical_dpi': xft_dpi(resources) or REFERENCE_DPI,
+        'physical_dpi': width * 25.4 / width_mm if width_mm else 0.0,
+        'width_px': width,
+        'height_px': height,
+        'remote_markers': remote_session_markers(),
+    }
+
+
+def ask_x_server(display: str) -> typing.Tuple[int, int, int, str]:
+    """The width and height in pixels and the width in millimetres of the screen of ``display``, and the X resources
+    of the session. Asked with libxcb: Xlib called before Qt calls XInitThreads is unsafe with a libX11 before 1.8,
+    as that of RHEL 8 and 9."""
+    import ctypes
+    import ctypes.util
+
+    class Screen(ctypes.Structure):
+        _fields_ = [('root', ctypes.c_uint32), ('default_colormap', ctypes.c_uint32),
+                    ('white_pixel', ctypes.c_uint32), ('black_pixel', ctypes.c_uint32),
+                    ('current_input_masks', ctypes.c_uint32), ('width_in_pixels', ctypes.c_uint16),
+                    ('height_in_pixels', ctypes.c_uint16), ('width_in_millimeters', ctypes.c_uint16),
+                    ('height_in_millimeters', ctypes.c_uint16), ('min_installed_maps', ctypes.c_uint16),
+                    ('max_installed_maps', ctypes.c_uint16), ('root_visual', ctypes.c_uint32),
+                    ('backing_stores', ctypes.c_uint8), ('save_unders', ctypes.c_uint8),
+                    ('root_depth', ctypes.c_uint8), ('allowed_depths_len', ctypes.c_uint8)]
+
+    class Screens(ctypes.Structure):
+        _fields_ = [('data', ctypes.POINTER(Screen)), ('rem', ctypes.c_int), ('index', ctypes.c_int)]
+
+    class Cookie(ctypes.Structure):
+        _fields_ = [('sequence', ctypes.c_uint)]
+
+    xcb = ctypes.CDLL(ctypes.util.find_library('xcb') or 'libxcb.so.1')
+    libc = ctypes.CDLL(None)
+    xcb.xcb_connect.restype = ctypes.c_void_p
+    xcb.xcb_connect.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+    xcb.xcb_connection_has_error.argtypes = [ctypes.c_void_p]
+    xcb.xcb_get_setup.restype = ctypes.c_void_p
+    xcb.xcb_get_setup.argtypes = [ctypes.c_void_p]
+    xcb.xcb_setup_roots_iterator.restype = Screens
+    xcb.xcb_setup_roots_iterator.argtypes = [ctypes.c_void_p]
+    xcb.xcb_screen_next.argtypes = [ctypes.POINTER(Screens)]
+    xcb.xcb_get_property.restype = Cookie
+    xcb.xcb_get_property.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint32,
+                                     ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+    xcb.xcb_get_property_reply.restype = ctypes.c_void_p
+    xcb.xcb_get_property_reply.argtypes = [ctypes.c_void_p, Cookie, ctypes.c_void_p]
+    xcb.xcb_get_property_value.restype = ctypes.c_void_p
+    xcb.xcb_get_property_value.argtypes = [ctypes.c_void_p]
+    xcb.xcb_get_property_value_length.argtypes = [ctypes.c_void_p]
+    xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
+    libc.free.argtypes = [ctypes.c_void_p]
+
+    number = ctypes.c_int(0)
+    # Never NULL: a connection that failed says so in xcb_connection_has_error, and is freed all the same.
+    connection = xcb.xcb_connect(display.encode(), ctypes.byref(number))
+    try:
+        if xcb.xcb_connection_has_error(connection):
+            raise OSError(f"cannot connect to {display}")
+        screens = xcb.xcb_setup_roots_iterator(xcb.xcb_get_setup(connection))
+        if not 0 <= number.value < screens.rem:
+            raise OSError(f"{display} has no screen {number.value}")
+        for _ in range(number.value):
+            xcb.xcb_screen_next(ctypes.byref(screens))
+        screen = screens.data.contents
+        cookie = xcb.xcb_get_property(connection, 0, screen.root, _ATOM_RESOURCE_MANAGER, _ATOM_STRING, 0, 1 << 16)
+        reply = xcb.xcb_get_property_reply(connection, cookie, None)
+        resources = ''
+        if reply:
+            try:
+                length = xcb.xcb_get_property_value_length(reply)
+                resources = ctypes.string_at(xcb.xcb_get_property_value(reply), length).decode('utf-8', 'replace')
+            finally:
+                libc.free(reply)
+        return screen.width_in_pixels, screen.height_in_pixels, screen.width_in_millimeters, resources
+    finally:
+        xcb.xcb_disconnect(connection)
+
+
+def xft_dpi(resources: str) -> float:
+    """The Xft.dpi of the X resources of a session: how a desktop that scales (GNOME, KDE) tells it. 0 if none."""
+    match = re.search(r'^Xft\.dpi:\s*([0-9.]+)\s*$', resources or '', re.MULTILINE)
+    return _number(match.group(1) if match else None, 0.0)
+
+
+def _number(text, default: float) -> float:
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return default
 
 
 def scale_pinned_by_env() -> bool:
     """True when IPLOT_UI_SCALE pins the scale, making the menu inoperative."""
-    return bool(os.environ.get('IPLOT_UI_SCALE'))
-
-
-def register_scale_listener(callback: typing.Callable[[float], None]):
-    """Register a callable to run whenever the UI scale changes."""
-    if callback not in _scale_listeners:
-        _scale_listeners.append(callback)
+    return bool(os.environ.get(ENV_SCALE))
 
 
 def base_font_pt() -> float:
@@ -155,55 +265,47 @@ def _inherit_palettes_again():
             widget.setPalette(QPalette())
 
 
-def apply_ui_scale(value, persist: bool = True):
-    """Scale the iplotlib canvas primitives and, for an explicit percentage,
-    the widget font with them.
-
-    Scaling the *application font* is what makes the widgets follow: a fair
-    amount of MINT's layout is already font-derived (the time-field widths in
-    mtAbsoluteTime, the reserved button width in mtMainWindow), and the style
-    sheets use em units for the rest.
-
-    ``auto`` leaves that font alone. The platform font already reflects the
-    desktop's own answer to the screen (GNOME's font size, Windows text
-    scaling, Xft.dpi), whereas the canvas sizes are absolute numbers tuned for
-    a FullHD panel that follow no such setting.
-    """
-    mode, factor_value = parse_scale_setting(value)
+def _apply_scale_of_this_run():
+    """Scale the plots and the widget font as this run started (see start_ui_scale): none of them when Qt scales the
+    whole window. When the system does, the plots as Auto says; when nothing does, as a run started without
+    start_ui_scale, the plots, and the widget font for a percentage."""
+    global _choice_at_start
+    if _choice_at_start is None:
+        _choice_at_start = str(QSettings().value(SCALE_KEY, DEFAULT_SCALE))
     scale = DisplayScale.instance()
-    factor = scale.configure(mode=mode, value=factor_value)
-    if persist and not os.environ.get('QT_SCALE_FACTOR'):
-        # An explicit choice is what Qt should use from the next start; Auto is
-        # left to remember_detected_qt_scale.
-        if mode == MODE_FIXED:
-            QSettings().setValue(QT_SCALE_KEY, f"{factor:g}")
-        elif mode == MODE_OFF:
-            QSettings().setValue(QT_SCALE_KEY, '1')
-    # scale.mode rather than mode: IPLOT_UI_SCALE, when set, wins over the request.
-    font_factor = factor if scale.mode == MODE_FIXED else 1.0
-
+    if _window_factor is not None:
+        # The plots are scaled with the rest of the window: scaled again, their text would be too large.
+        scale.configure(mode=MODE_OFF, force=True)
+        font_factor = 1.0
+        how = f"{_window_factor:g} for the whole window"
+    else:
+        mode, value = parse_scale_setting(_choice_at_start)
+        factor = scale.configure(mode=mode, value=value)
+        # scale.mode rather than mode: IPLOT_UI_SCALE, when set, wins over the request.
+        font_factor = factor if scale.mode == MODE_FIXED else 1.0
+        how = f"{factor:g} for the plots, {font_factor:g} for the widgets ({scale.reason})"
     font = QApplication.font()
     size = base_font_pt() * font_factor
     if abs(font.pointSizeF() - size) > 1e-6:
-        # Only when it changes, so a session at 100% keeps the platform font
-        # untouched.
+        # Only when it changes, so a session at 100% keeps the platform font untouched.
         font.setPointSizeF(size)
         QApplication.instance().setFont(font)
-        # Qt documents setFont as not meant for style-sheet driven widgets:
-        # one with a sheet of its own keeps the font it was polished with.
+        # Qt documents setFont as not meant for style-sheet driven widgets: one with a sheet of its own keeps the
+        # font it was polished with.
         _set_style_sheets_again()
+    logger.info(f"UI scale {how}")
 
-    if persist:
-        QSettings().setValue(SCALE_KEY, value if isinstance(value, str) else str(value))
-    logger.info(f"UI scale set to {factor:g} for the canvas, {font_factor:g} for the widgets "
-                f"({scale.reason})")
 
-    for callback in list(_scale_listeners):
-        try:
-            callback(factor)
-        except Exception as e:
-            logger.warning(f"UI scale listener failed: {e}")
-    return factor
+def choose_ui_scale(value) -> str:
+    """Keep a choice of View > Appearance > UI scale. Qt sets the scale of the window only when the application
+    starts (see start_ui_scale), so it applies from the next start. Returns what to tell the user: '' if the choice
+    is the one in use."""
+    value = value if isinstance(value, str) else f"{value:g}"
+    QSettings().setValue(SCALE_KEY, value)
+    if _choice_at_start is None or parse_scale_setting(value) == parse_scale_setting(_choice_at_start):
+        return ''
+    label = next((name for name, choice in SCALE_CHOICES if choice == value), value)
+    return f"The UI scale changes to {label} the next time MINT starts"
 
 # None is the look of the widget style in light colours, Dark the same look in dark ones and Auto either, as the
 # system has it. Light is a style sheet shipped in mint/gui/themes/light.qss.
@@ -353,7 +455,7 @@ def apply_theme(name: str):
     QSettings().setValue(THEME_KEY, name)
     if name == THEME_LIGHT:
         # A style sheet can carry font settings, so re-assert the scaled font.
-        apply_ui_scale(QSettings().value(SCALE_KEY, DEFAULT_SCALE), persist=False)
+        _apply_scale_of_this_run()
 
 
 def restore_appearance():
@@ -372,7 +474,7 @@ def restore_appearance():
         logger.warning(f"Persisted theme is not available, resetting it: {theme}")
         settings.setValue(THEME_KEY, THEME_NONE)
         _set_theme(THEME_NONE)
-    apply_ui_scale(settings.value(SCALE_KEY, DEFAULT_SCALE), persist=False)
+    _apply_scale_of_this_run()
 
 
 class MTAppearanceMenu(QMenu):
@@ -425,7 +527,7 @@ class MTAppearanceMenu(QMenu):
             action = QAction(label, self)
             action.setCheckable(True)
             action.setChecked(value == current_scale)
-            action.triggered.connect(lambda checked=False, v=value: apply_ui_scale(v))
+            action.triggered.connect(lambda checked=False, v=value: self._choose_scale(v))
             scale_group.addAction(action)
             self._scale_menu.addAction(action)
         if scale_pinned_by_env():
@@ -433,3 +535,14 @@ class MTAppearanceMenu(QMenu):
             # offering choices that silently do nothing.
             self._scale_menu.setEnabled(False)
             self._scale_menu.setTitle("UI &scale (set by IPLOT_UI_SCALE)")
+
+    def _choose_scale(self, value):
+        note = choose_ui_scale(value)
+        if not note:
+            return
+        logger.info(note)
+        window = self.parentWidget()
+        while window is not None and not isinstance(window, QMainWindow):
+            window = window.parentWidget()
+        if window is not None:
+            window.statusBar().showMessage(note, 15000)

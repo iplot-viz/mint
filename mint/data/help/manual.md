@@ -411,7 +411,7 @@ Until CCS v6.2 the pulse was a number; from CCS v6.3 it is a string with three p
 
 ## 5. FAQ {#faq}
 
-1. **Font is too small.** *View > Appearance > UI scale* enlarges the whole interface (125% to 200%); *Auto*, the default, only adapts the plot text to the screen. For the plots alone, open the canvas preferences (gear icon in the canvas toolbar) and raise *Font size*.
+1. **Font is too small.** *View > Appearance > UI scale* enlarges the whole interface (125% to 200%) from the next start of MINT; *Auto*, the default, fits it to the screen at every start, as Windows and macOS already do. For the plots alone, open the canvas preferences (gear icon in the canvas toolbar) and raise *Font size*.
 2. **The tool crashed - did I lose my table?** No: every *Draw* saves a copy of the table in `~/.local/1Dtool/dumps`.
 3. **Can I run two instances?** Yes.
 4. **PON data:** set *Extremities* to 1 to also get the last value before the start time.

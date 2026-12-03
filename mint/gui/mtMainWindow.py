@@ -39,7 +39,7 @@ from iplotWidgets.sizing import clamp_to_screen
 from mint.app.dirs import WORKSPACES_FOLDER_KEY, remember_folder, remembered_folder
 from mint.gui.contextHelp import HELP_ANCHOR_PROPERTY, trigger_context_help
 from mint.gui.mtAbout import MTAbout
-from mint.gui.mtAppearance import MTAppearanceMenu, register_scale_listener
+from mint.gui.mtAppearance import MTAppearanceMenu
 from mint.tools.icon_loader import create_icon
 from mint.gui.mtCreatePulseDialog import MTCreatePulseDialog
 from mint.gui.mtDataRangeSelector import MTDataRangeSelector
@@ -538,21 +538,6 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         # 1920x1080 is the whole panel on a FullHD screen and the whole logical
         # desktop on a 4K screen at 200%.
         clamp_to_screen(self, 1920, 1080, share=0.95)
-        register_scale_listener(self._on_ui_scale_changed)
-
-    def _on_ui_scale_changed(self, factor: float):
-        """Rebuild the canvas so plot primitives pick up the new scale.
-
-        The widget font change propagates on its own, but the backends resolve
-        font/line/marker sizes while building the figure, so they need a rebuild.
-        """
-        widget = self.canvasStack.currentWidget()
-        if widget is None:
-            return
-        try:
-            widget.set_canvas(self.canvas)
-        except Exception as e:
-            logger.warning(f"Could not refresh the canvas after a UI scale change: {e}")
 
     def _install_assistant(self, view_menu):
         self.assistant = None
