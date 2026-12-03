@@ -1,7 +1,8 @@
 """Ctrl+Z and Ctrl+Y, while working in the table, undo and redo its edits: what is typed in a cell, pasted, cleared,
 replaced or set as pulse, rows inserted or removed, variables added from the variable search and signal sets opened or
 appended. They change the table only, and only what the edit changed in it: what a Draw or the canvas changed in it
-since stays, and no Draw follows. The last ten edits are kept, through a Draw; a workspace opened clears them."""
+since stays, and no Draw follows. An undo or a redo that would put rows in the same place as plots moved there since
+is not done. The last ten edits are kept, through a Draw; a workspace opened clears them."""
 
 import os
 import shutil
@@ -22,7 +23,9 @@ from mint.gui.mtSignalConfigurator import MTSignalConfigurator
 from mint.models.mtSignalsHistory import UNDO_LIMIT
 from mint.tests.fixtures import SettingsInTempDir, write_csv_datasource_config
 from mint.tests.qAppSingleton import ensure_qapp
-from mint.tests.test_29_arrange_plots import VARS, _drawn_window, _table, layout
+from mint.tests.test_29_arrange_plots import VARS, _drawn_window, _plot_with, _table, layout
+
+CLASH = "the plots have changed on the canvas since, and it would put them in the same place."
 
 ROWS = {'DS': ['csv'] * 3, 'Variable': ['A', 'B', 'C'], 'Stack': ['1', '2', '3'], 'Comment': ['a', 'b', 'c']}
 
@@ -194,6 +197,36 @@ class TableHistoryTest(SettingsInTempDir, unittest.TestCase):
         self.assertEqual(list(zip(self._column('Variable'), self._column('Stack'), self._column('Status'))),
                          [('B', '4', 'Success|10 points'), ('C', '3', ''), ('A', '1', ''), ('', '', '')])
 
+    def test_an_edit_is_not_undone_while_a_plot_moved_since_has_the_place_of_its_rows(self):
+        # The plot of A moved on the canvas to the place of B, which a remove took out: B would join it.
+        messages = []
+        self.table.statusChanged.connect(messages.append)
+        self._select((1, 'Variable'))
+        self.table.remove_row()
+        self.model.setData(_cell(self.model, 0, 'Stack'), '2', Qt.ItemDataRole.EditRole)
+
+        _press(self.view, Qt.Key.Key_Z)
+        refused = list(zip(self._column('Variable'), self._column('Stack')))
+        # The plot of A taken back on the canvas: the edit is undone.
+        self.model.setData(_cell(self.model, 0, 'Stack'), '1', Qt.ItemDataRole.EditRole)
+        _press(self.view, Qt.Key.Key_Z)
+
+        self.assertEqual((refused, messages),
+                         ([('A', '2'), ('C', '3')], [f"Can't undo 'Remove rows' in the table: {CLASH}"]))
+        self.assertEqual(self._column('Variable'), ['A', 'B', 'C'])
+
+    def test_an_edit_is_not_redone_while_a_plot_moved_since_has_the_place_it_gives_its_rows(self):
+        messages = []
+        self.table.statusChanged.connect(messages.append)
+        _type(self.view, 1, 'Stack', '4')
+        _press(self.view, Qt.Key.Key_Z)
+        self.model.setData(_cell(self.model, 0, 'Stack'), '4', Qt.ItemDataRole.EditRole)
+
+        _press(self.view, Qt.Key.Key_Y)
+
+        self.assertEqual((self._column('Stack'), messages),
+                         (['4', '2', '3'], [f"Can't redo 'Edit' in the table: {CLASH}"]))
+
     def test_the_status_a_draw_writes_during_an_edit_stays_when_it_is_undone(self):
         # The window lets the events run while the table is busy: a Draw reading in the background writes then.
         self.table.busy.connect(lambda: self.model.setData(_cell(self.model, 0, 'Status'), 'Success|10 points',
@@ -318,6 +351,28 @@ class TableHistoryOfDrawnTableTest(unittest.TestCase):
 
         _press(view, Qt.Key.Key_Z)
 
+        self.assertEqual(_table(win), before)
+
+    @unittest.skipUnless(layout is not None, "the installed iplotlib does not move plots")
+    def test_a_row_span_is_not_undone_while_the_plots_moved_on_the_canvas_since_have_its_places(self):
+        # Undone, the plots it moved down would go back to rows the canvas gave others: VAR1 and VAR2 would share a
+        # plot. Once the canvas takes its move back, the row span is undone.
+        win, view = self._window(['1', '2', '3'])
+        before = _table(win)
+        _type(view, 0, 'Row span', '2')
+        win.draw_clicked()
+        win.canvasStack.currentWidget()._apply_arrangement('Move plot', layout.moved(win.canvas,
+                                                                                     _plot_with(win, VARS[2]), 0, 0))
+        QApplication.processEvents()
+        moved = _table(win)
+
+        _press(view, Qt.Key.Key_Z)
+        refused, message = _table(win), win.statusBar().currentMessage()
+        win.undo()
+        QApplication.processEvents()
+        _press(view, Qt.Key.Key_Z)
+
+        self.assertEqual((refused, message), (moved, f"Can't undo 'Edit' in the table: {CLASH}"))
         self.assertEqual(_table(win), before)
 
 
