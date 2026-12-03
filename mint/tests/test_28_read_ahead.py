@@ -18,6 +18,7 @@ import pandas as pd
 from PySide6.QtCore import QCoreApplication, QTimer, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMessageBox
 from iplotDataAccess.appDataAccess import AppDataAccess
 from iplotlib.core.canvas import Canvas
 from iplotlib.qt.gui.iplotQtCanvas import IplotQtCanvas
@@ -219,6 +220,23 @@ class ReadAheadTest(_MainWindowTestCase):
         for name in reference:
             self.assertGreater(len(reference[name]), 0)
             np.testing.assert_array_equal(drawn[name], reference[name])
+
+    def test_a_waveform_with_no_data_in_the_range_leaves_its_place_and_the_other_plots_are_drawn(self):
+        # A plot with a slider and nothing to go through cannot be drawn: it stopped the Draw.
+        rows = {'DS': ['csv'] * 3, 'Variable': [VAR1, 'NO-SUCH-VAR', VAR2], 'Stack': ['1', '2', '3'],
+                'x': ['', 'np.arange(np.shape(${self}.data)[-1])', ''], 'z': ['', '${self}.time', ''],
+                'Plot type': ['PlotXY', 'PlotXYWithSlider', 'PlotXY']}
+        for pool in (None, _PoolStub()):
+            with self.subTest(in_the_background=pool is not None):
+                AccessHelper.pool = pool
+                win = self._main_window(rows)
+                with patch.object(QMessageBox, 'exec', side_effect=AssertionError("told an error")):
+                    win.draw_clicked()
+                    _drawn_when_done(win)
+
+                self.assertIsNone(win._drawing)
+                self.assertEqual([[type(plot).__name__ if plot else None for plot in column]
+                                  for column in win.canvas.plots], [['PlotXY', None, 'PlotXY']])
 
     def test_rows_that_are_not_read_are_not_read_in_the_background(self):
         AccessHelper.pool = pool = _PoolStub()
