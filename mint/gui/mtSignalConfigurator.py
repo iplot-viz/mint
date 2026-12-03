@@ -183,8 +183,10 @@ def _row_predicate(row: pd.Series, aliases: list, blueprint: dict) -> typing.Tup
 
 #: The data type the variable search gives an EPICS waveform, in the 'Type' of the variables it adds.
 WAVEFORM_TYPE = 'WAVEFORM'
-#: The row of a waveform: a curve per sample along its points, which the slider goes through.
-WAVEFORM_ROW = {'Plot type': 'PlotXYWithSlider', 'x': 'np.arange(np.shape(${self}.data)[-1])', 'z': '${self}.time'}
+#: The row of a waveform: a curve per sample along its points, which the slider goes through. Its y is the default one,
+#: written out so that the row shows the three.
+WAVEFORM_ROW = {'Plot type': 'PlotXYWithSlider', 'x': 'np.arange(np.shape(${self}.data)[-1])', 'y': '${self}.data',
+                'z': '${self}.time'}
 
 
 def rows_of_variables(df: pd.DataFrame) -> pd.DataFrame:
