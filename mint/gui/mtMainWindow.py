@@ -48,7 +48,7 @@ from mint.gui.mtMemoryMonitor import MTMemoryMonitor
 from mint.gui.plotRange import read_x_range_ns, read_x_range_pulse_seconds
 from mint.gui.mtStatusBar import MTStatusBar
 from mint.gui.mtStreamConfigurator import MTStreamConfigurator
-from mint.gui.mtSignalConfigurator import MTSignalConfigurator
+from mint.gui.mtSignalConfigurator import MTSignalConfigurator, rows_of_variables
 from mint.gui.mtExportConfigurator import MTExportConfigurator
 from mint.models.mtSignalsModel import MAX_SPAN, exp_stack
 from mint.models.utils import mtBlueprintParser
@@ -112,6 +112,16 @@ def _left_out(signal) -> bool:
     """Whether the canvas leaves the signal out, as when its processing failed. One whose data could not be read is
     drawn empty, so that its plot still shows where it goes."""
     return signal.status_info.result == Result.FAIL and signal.status_info.stage != Stage.DA
+
+
+def _slider_without_frames(plot) -> bool:
+    """Whether `plot` has a slider with no frame to go through, as a waveform with no sample in the time range: the
+    canvas cannot draw it, and its rows tell that nothing was read."""
+    if not isinstance(plot, (PlotXYWithSlider, PlotContourWithSlider)):
+        return False
+    signals = plot.signals.get(1) or []
+    frames = getattr(signals[0], 'time', None) if signals else None
+    return frames is None or len(frames) == 0
 
 
 def _accepted_span(value) -> typing.Optional[int]:
@@ -1174,7 +1184,7 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
             for key in remove_key:
                 plot.signals.pop(key)
 
-            if not plot.signals.keys() or plot.parent is None:
+            if not plot.signals.keys() or plot.parent is None or _slider_without_frames(plot):
                 self.canvas.plots[i][j] = None
 
     @_ready_at_the_end
@@ -2411,6 +2421,9 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         canvas = self.canvas
         plot_types = list(set(signal.plot_type for signals in entry["signals"].values() for signal in signals))
         if len(plot_types) > 1 or any(value not in self.plot_classes.keys() for value in plot_types):
+            if len(plot_types) > 1:
+                logger.warning(f"Plot at row {row}, col {col} mixes the plot types "
+                               f"{', '.join(sorted(map(str, plot_types)))}. It will not be drawn.")
             return None
 
         x_axis_transformed = False
@@ -2473,6 +2486,10 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         # is not added to the Canvas and None is added instead.
         if canvas.streaming and not plot.signals:
             return None
+        if not canvas.streaming and _slider_without_frames(plot):
+            logger.warning(f"Plot at row {row}, col {col} has no data for its slider in the time range. "
+                           f"It will not be drawn.")
+            return None
         return plot
 
     @_ready_at_the_end
@@ -2520,9 +2537,24 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         variables = self._dragged_variables(source)
         if variables.empty:
             return
+        clash = self._plot_types_at(variables, drop_info.col, drop_info.row)
+        if len(clash) > 1:
+            # The plot would not be drawn, with the rows it had.
+            self.statusBar().showMessage(f"A plot can't mix {' and '.join(clash)}: drop them on an empty cell, apart.")
+            return
         variables['Stack'] = stack
         self.sigCfgWidget.append_dataframe(variables)
         self.draw_clicked()
+
+    def _plot_types_at(self, variables: pd.DataFrame, col: int, row: int) -> list:
+        """The plot types the variables of the variable search would give the plot at (col, row) with those it has, as
+        their rows plot them (see MTSignalConfigurator.append_dataframe): a plot has a single one."""
+        rows = rows_of_variables(variables)
+        types = {value or 'PlotXY' for value in rows['Plot type']} if 'Plot type' in rows.columns else {'PlotXY'}
+        plots = self.canvas.plots
+        if 0 < col <= len(plots) and 0 < row <= len(plots[col - 1]) and plots[col - 1][row - 1] is not None:
+            types.add(type(plots[col - 1][row - 1]).__name__)
+        return sorted(types)
 
     def _move_rows_to(self, rows: list, stack: str) -> bool:
         """Give the rows of the table the Stack `stack` and the spans of the plot there, or none on an empty cell; the
@@ -2555,12 +2587,15 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         return bool(edits)
 
     def _dragged_variables(self, source=None) -> pd.DataFrame:
-        """The variables selected in the variable search, which a drag from it takes, with their data source, as its
-        Add to main table gives them: those of the rows selected in its list, or those selected in its tree."""
+        """The variables selected in the variable search, which a drag from it takes, with their data source and their
+        data type, as its Add to main table gives them: those of the rows selected in its list, or those selected in its
+        tree."""
         browser = self.sigCfgWidget.selectVarDialog
         if source is browser.tableView:
             rows = sorted({index.row() for index in source.selectedIndexes()})
-            return browser.tableView.model.dataframe.iloc[rows][['DS', 'Variable']].reset_index(drop=True)
+            listed = browser.tableView.model.dataframe
+            columns = [column for column in ('DS', 'Variable', 'Type') if column in listed.columns]
+            return listed.iloc[rows][columns].reset_index(drop=True)
         items, seen = [], set()
         for index in browser.tree.selectedIndexes():
             item = index.internalPointer()
@@ -2568,7 +2603,8 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
                 seen.add(id(item))
                 items.append(item)
         source = browser.get_current_source().name
-        return pd.DataFrame([[source, item.get_table_variable_str()] for item in items], columns=['DS', 'Variable'])
+        return pd.DataFrame([[source, item.get_table_variable_str(), getattr(item, 'data_type', '')] for item in items],
+                            columns=['DS', 'Variable', 'Type'])
 
     def reserved_slots(self) -> list:
         """The places the rows of the table give their plots, each with the most rows and columns its rows give it.
