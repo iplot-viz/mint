@@ -115,7 +115,7 @@
 <div class="note">If MINT exits with <em>"no data sources found, exiting"</em>, it could not find a valid UDA or IMAS server. See <a href="#errors-no-data-sources">Error reference - No data sources</a> and <a href="#data-sources">section 2.10</a>.</div>
 
 <h3 id="logging">2.2 Logging</h3>
-<p>Logs are written to <code>~/.local/1Dtool/logs/</code>, one <code>mint_*.log</code> file per MINT session.</p>
+<p>Logs are written to <code>~/.local/1Dtool/logs/</code>, one <code>mint_*.log</code> file per MINT session. If MINT stops with nothing in its log, as on a crash of Qt or of a data access library, the Python stack of each of its threads is added to <code>mint_crash_&lt;computer&gt;.log</code> in the same folder.</p>
 <p>To change how much is logged, set <code>IPLOT_LOG_LEVEL</code> before starting MINT: <code>DEBUG</code>, <code>INFO</code> (default), <code>WARNING</code>, <code>ERROR</code> or <code>CRITICAL</code>, from most to least detail.</p>
 <pre><code>$ export IPLOT_LOG_LEVEL=DEBUG
 $ mint
