@@ -14,6 +14,7 @@ from PySide6.QtGui import QPalette, QShowEvent, QStandardItem, QStandardItemMode
 from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QLabel, QPushButton, QTableView, QDialog, QVBoxLayout, \
     QWidget, QMainWindow
 
+from iplotProcessing.tools import Parser
 from iplotWidgets.sizing import clamp_to_screen
 from mint.tools.icon_loader import create_pxmap
 
@@ -81,6 +82,12 @@ def path_of(package: str) -> str:
 
 def _imported_as(package: str) -> str:
     return IMPORTED_AS.get(package, package.replace('-', '_'))
+
+
+def loaded_modules() -> typing.List[str]:
+    """The modules loaded with Load new module, as expressions name them."""
+    parser = Parser()
+    return parser.get_modules_names()[parser.get_total_default_modules():]
 
 
 bug_link = ("https://jira.iter.org/secure/CreateIssueDetails!init.jspa?pid=17100&issuetype=1"
@@ -172,9 +179,13 @@ class MTAbout(QDialog):
         self._model.setHeaderData(1, Qt.Horizontal, 'Version', Qt.DisplayRole)
         self._model.setHeaderData(2, Qt.Horizontal, 'Path', Qt.DisplayRole)
 
+        rows = [(package, version_of(package), path_of(package)) for package in packages()]
+        for name in loaded_modules():
+            module = name[:-2] if name.endswith('.*') else name
+            rows.append((f"{name} (Load new module)", version_of(module), path_of(module)))
         self._model.setRowCount(0)
-        for row, package in enumerate(packages()):
-            for col, text in enumerate((package, version_of(package), path_of(package))):
+        for row, texts in enumerate(rows):
+            for col, text in enumerate(texts):
                 self._model.setItem(row, col, QStandardItem(text))
 
     def get_contents_as_string(self) -> str:
