@@ -80,7 +80,7 @@ Plots use matplotlib by default. To use PyQtGraph instead, start MINT with `mint
 
 ### 2.2 Logging {#logging}
 
-Logs are written to `~/.local/1Dtool/logs/`, one `mint_*.log` file per MINT session.
+Logs are written to `~/.local/1Dtool/logs/`, one `mint_*.log` file per MINT session. If MINT stops with nothing in its log, as on a crash of Qt or of a data access library, the Python stack of each of its threads is added to `mint_crash_<computer>.log` in the same folder.
 
 To change how much is logged, set `IPLOT_LOG_LEVEL` before starting MINT: `DEBUG`, `INFO` (default), `WARNING`, `ERROR` or `CRITICAL`, from most to least detail.
 
