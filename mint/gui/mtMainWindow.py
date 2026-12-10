@@ -540,6 +540,7 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         self._install_pulse_creation()
         self._install_update_pulse()
         self._install_set_time_window()
+        self._install_slider_stats_refresh()
         self._install_help_anchors()
         self._install_assistant(view_menu)
         # 1920x1080 is the whole panel on a FullHD screen and the whole logical
@@ -596,6 +597,34 @@ class MTMainWindow(ShiftHandlerMixin, IplotQtMainWindow):
         # Inject Set as Time Window into the backend's native plot context menu.
         parser = self.canvasStack.currentWidget()._parser
         parser.context_menu_extender = self._extend_plot_context_menu
+
+    def _install_slider_stats_refresh(self):
+        # Refresh the statistics table after a slider updates the plot. In
+        # iplotlib, matplotlib's button-press hook runs before Slider._update
+        # changes the frame, and dragging or PyQtGraph's QSlider never refresh
+        # statistics at all (#296).
+        canvas_widget = self.canvasStack.currentWidget()
+        parser = getattr(canvas_widget, '_parser', None)
+        if parser is None:
+            return
+        for name in ('_update_slider', '_update_slider_contour'):
+            orig = getattr(parser, name, None)
+            if not callable(orig):
+                continue
+
+            @functools.wraps(orig)
+            def wrapped(*args, _orig=orig, _parser=parser, _widget=canvas_widget, **kwargs):
+                result = _orig(*args, **kwargs)
+                plot = args[1] if len(args) > 1 else kwargs.get('plot', kwargs.get('i_plot'))
+                if (plot is not None
+                        and not getattr(plot, 'sync_slider', False)
+                        and _parser._plot_impl_plot_lut.get(id(plot))):
+                    canvas = _widget.get_canvas()
+                    if canvas is not None:
+                        _widget.stats(canvas)
+                return result
+
+            setattr(parser, name, wrapped)
 
     def _extend_plot_context_menu(self, menu, plot=None):
         # `plot` is the core Plot under the right-click (passed by the backend
