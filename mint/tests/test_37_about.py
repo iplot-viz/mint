@@ -1,10 +1,17 @@
-"""Help > About MINT lists MINT, its packages and those it runs with, each with the version that runs and where it is
-imported from: the version of a package imported is that of its module, as the sources of a checkout give it."""
+"""Help > About MINT lists MINT, its packages and those it runs with, then the modules loaded with Load new module, each
+with the version that runs and where it is imported from: the version of a package imported is that of its module, as
+the sources of a checkout give it. Its link and its authors are those of the project on GitHub."""
 
 import json
+import sys
+import types
 import unittest
 from importlib import metadata
 from unittest import mock
+
+from PySide6.QtWidgets import QLabel
+
+from iplotProcessing.tools import Parser
 
 import iplotDataAccess
 import iplotlib
@@ -54,8 +61,29 @@ class AboutTest(unittest.TestCase):
         self.assertEqual(listed[:len(OWN_PACKAGES)], OWN_PACKAGES)
         self.assertIn('iplotWidgets', OWN_PACKAGES)
 
+    def test_the_modules_loaded_with_load_new_module_are_listed_with_their_version_and_path(self):
+        module = types.ModuleType('mytools')
+        module.__version__, module.__file__ = '0.3', '/somewhere/mytools.py'
+        with mock.patch.dict(sys.modules, {'mytools': module}), \
+                mock.patch.object(Parser, 'get_modules_names', return_value=['numpy', 'mytools', 'theirs.*']), \
+                mock.patch.object(Parser, 'get_total_default_modules', return_value=1):
+            listed = self._listed()
+
+        self.assertEqual(listed['mytools (Load new module)'], {'Version': '0.3', 'Path': '/somewhere/mytools.py'})
+        self.assertEqual(listed['theirs.* (Load new module)'], {'Version': '---', 'Path': '---'})
+        self.assertNotIn('numpy (Load new module)', listed)
+
     def test_a_package_that_is_not_there_has_no_version_nor_path(self):
         self.assertEqual((version_of('not-a-package'), path_of('not-a-package')), ('---', '---'))
+
+    def test_bugs_and_features_are_reported_on_github_and_the_authors_are_the_organization(self):
+        about = MTAbout()
+        self.addCleanup(about.deleteLater)
+        texts = [label.text() for label in about.findChildren(QLabel)]
+
+        self.assertTrue(any('href="https://github.com/iplot-viz/mint/issues/new"' in text for text in texts))
+        self.assertFalse(any('jira' in text for text in texts))
+        self.assertIn("Authors: ITER Organization", texts)
 
 
 if __name__ == '__main__':
