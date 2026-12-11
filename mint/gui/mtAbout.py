@@ -1,11 +1,12 @@
 # Description: A widget that shows a short description of MINT and 
 #               all mint components/environment variables along with their versions where applicable.
 # Author: Jaswant Sai Panchumarti
-import logging
-from collections import defaultdict
-from importlib import metadata, import_module
+import importlib
+import importlib.util
+from importlib import metadata
 import json
-import pkgutil
+import re
+import sys
 import typing
 
 from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
@@ -16,26 +17,72 @@ from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QLabel, QPushButto
 from iplotWidgets.sizing import clamp_to_screen
 from mint.tools.icon_loader import create_pxmap
 
-# TODO Change packages to not be hardcoded
-packages = [
-    'cachetools',
-    'matplotlib',
-    'numpy',
-    'iplotDataAccess',
-    'iplotlib',
-    'iplotLogging',
-    'iplotProcessing',
-    'mint',
-    'pandas',
-    'psutil',
-    'PySide6',
-    'requests',
-    'scipy',
-    'sseclient-py',
-    'pyqtgraph',
-    'vtk'
-]
-aliases = {'sseclient-py': 'sseclient'}
+#: MINT and its packages.
+OWN_PACKAGES = ['mint', 'iplotDataAccess', 'iplotlib', 'iplotLogging', 'iplotProcessing', 'iplotWidgets']
+#: Those and the packages MINT runs with. Those its installation needs besides are added (see packages).
+PACKAGES = OWN_PACKAGES + ['cachetools', 'cryptography', 'llama-cpp-python', 'matplotlib', 'numpy', 'openpyxl',
+                           'pandas', 'psutil', 'pypdf', 'pyqtgraph', 'PySide6', 'requests', 'scipy', 'sseclient-py']
+#: The name MINT is installed with, and the names of the packages imported under another one.
+DISTRIBUTIONS = {'mint': 'iter-mint'}
+IMPORTED_AS = {'sseclient-py': 'sseclient', 'llama-cpp-python': 'llama_cpp'}
+#: The extra of the installation the assistant runs with: those of the tests and of the documentation are not listed.
+LISTED_EXTRAS = ('assistant',)
+
+
+def packages() -> typing.List[str]:
+    """PACKAGES, and the other packages the installation of MINT needs, if it is installed."""
+    try:
+        required = metadata.requires(DISTRIBUTIONS['mint']) or []
+    except metadata.PackageNotFoundError:
+        required = []
+    names = list(PACKAGES)
+    for requirement in required:
+        extra = re.search(r"""extra\s*==\s*["']([^"']+)""", requirement)
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement).group(0)
+        if (extra is None or extra.group(1) in LISTED_EXTRAS) and name.lower() not in map(str.lower, names):
+            names.append(name)
+    return names
+
+
+def version_of(package: str) -> str:
+    """The version of the package that runs: that of its module, as the sources of a checkout give it, or that
+    installed; '---' without either."""
+    name = _imported_as(package)
+    module = sys.modules.get(name)
+    if module is None and package in OWN_PACKAGES:
+        # One of MINT's own: imported to read it, it may run from sources other than those installed.
+        try:
+            module = importlib.import_module(name)
+        except Exception:
+            module = None
+    version = getattr(module, '__version__', None)
+    if version:
+        return str(version)
+    try:
+        return metadata.version(DISTRIBUTIONS.get(package, package))
+    except metadata.PackageNotFoundError:
+        return '---'
+
+
+def path_of(package: str) -> str:
+    """Where the package is imported from, or '---'."""
+    name = _imported_as(package)
+    path = getattr(sys.modules.get(name), '__file__', None)
+    if path:
+        return path
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        spec = None
+    if spec is None:
+        return '---'
+    return spec.origin if spec.has_location else str(list(spec.submodule_search_locations or []))
+
+
+def _imported_as(package: str) -> str:
+    return IMPORTED_AS.get(package, package.replace('-', '_'))
+
+
 bug_link = ("https://jira.iter.org/secure/CreateIssueDetails!init.jspa?pid=17100&issuetype=1"
             "&assignee=martinp6&summary=<Type your bug summary>")
 feature_req_link = ("https://jira.iter.org/secure/CreateIssueDetails!init.jspa?pid=17100&issuetype=2"
@@ -125,35 +172,17 @@ class MTAbout(QDialog):
         self._model.setHeaderData(1, Qt.Horizontal, 'Version', Qt.DisplayRole)
         self._model.setHeaderData(2, Qt.Horizontal, 'Path', Qt.DisplayRole)
 
-        for i, pkg in enumerate(packages):
-            name_item = QStandardItem(pkg)
-            try:
-                version_item = QStandardItem(f"{metadata.version(pkg)}")
-            except Exception as ex:
-                logging.warning(ex)
-                version_item = QStandardItem('---')
-            try:
-                path_item = QStandardItem(f"{pkgutil.get_loader(pkg).path}")
-            except Exception as ex:
-                logging.warning(ex)
-                try:
-                    import_name = pkg if pkg not in aliases else aliases[pkg]
-                    path_item = QStandardItem(f"{import_module(import_name).__path__}")
-                except Exception as ex:
-                    logging.warning(ex)
-                    path_item = QStandardItem(f"---")
-            self._model.setItem(i, 0, name_item)
-            self._model.setItem(i, 1, version_item)
-            self._model.setItem(i, 2, path_item)
+        self._model.setRowCount(0)
+        for row, package in enumerate(packages()):
+            for col, text in enumerate((package, version_of(package), path_of(package))):
+                self._model.setItem(row, col, QStandardItem(text))
 
     def get_contents_as_string(self) -> str:
-        root_idx = self._model.invisibleRootItem().index()
-
-        ncols = self._model.columnCount(root_idx)
-        output = defaultdict(dict)
-        for row, pkg in enumerate(packages):
-            for col in range(1, ncols):
-                col_name = self._model.headerData(col, Qt.Horizontal, Qt.DisplayRole)
-                output[pkg].update({col_name: self._model.data(self._model.index(row, col, root_idx))})
-
+        """The table as JSON: the version and the path of each package, by its name."""
+        columns = [self._model.headerData(col, Qt.Horizontal, Qt.DisplayRole)
+                   for col in range(self._model.columnCount())]
+        output = {}
+        for row in range(self._model.rowCount()):
+            texts = [self._model.item(row, col).text() for col in range(self._model.columnCount())]
+            output[texts[0]] = dict(zip(columns[1:], texts[1:]))
         return json.dumps(output, indent=4)
