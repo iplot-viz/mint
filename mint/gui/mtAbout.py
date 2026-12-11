@@ -90,10 +90,8 @@ def loaded_modules() -> typing.List[str]:
     return parser.get_modules_names()[parser.get_total_default_modules():]
 
 
-bug_link = ("https://jira.iter.org/secure/CreateIssueDetails!init.jspa?pid=17100&issuetype=1"
-            "&assignee=martinp6&summary=<Type your bug summary>")
-feature_req_link = ("https://jira.iter.org/secure/CreateIssueDetails!init.jspa?pid=17100&issuetype=2"
-                    "&assignee=martinp6&summary=<Type your feature request summary>")
+# Without parameters: one the reader has no permission for, such as a label, makes GitHub answer 404.
+issues_link = "https://github.com/iplot-viz/mint/issues/new"
 
 
 class MTAbout(QDialog):
@@ -138,24 +136,23 @@ class MTAbout(QDialog):
         heading.setStyleSheet("font-weight: bold;")
         description = QLabel()
         description.setText("A Python Qt application for ITER Data Visualtization using the iplotlib framework.")
-        jira = QLabel()
-        jira.setOpenExternalLinks(True)
-        self._links = jira
+        links = QLabel()
+        links.setOpenExternalLinks(True)
+        self._links = links
         self._set_links()
-        jira.setTextInteractionFlags(Qt.LinksAccessibleByMouse)
+        links.setTextInteractionFlags(Qt.LinksAccessibleByMouse)
         authors = QLabel()
-        authors.setText("Authors: Jaswant Panchumarti, Lana Abadie, Piotr Mazur")
+        authors.setText("Authors: ITER Organization")
         self._descriptionWidget.layout().addWidget(heading)
         self._descriptionWidget.layout().addWidget(description)
-        self._descriptionWidget.layout().addWidget(jira)
+        self._descriptionWidget.layout().addWidget(links)
         self._descriptionWidget.layout().addWidget(authors)
 
     def _set_links(self):
         # Set empty first: the links take the colour of the palette when the text is set, and the same text is not.
         self._link_color = self._links.palette().color(QPalette.ColorRole.Link)
         self._links.setText('')
-        self._links.setText(
-            f"Report a <a href=\"{bug_link}\"> bug</a> or request a <a href=\"{feature_req_link}\"> feature</a>")
+        self._links.setText(f"Report a bug or request a feature on <a href=\"{issues_link}\">GitHub</a>")
 
     def changeEvent(self, ev):
         super().changeEvent(ev)

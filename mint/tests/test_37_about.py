@@ -1,6 +1,6 @@
 """Help > About MINT lists MINT, its packages and those it runs with, then the modules loaded with Load new module, each
 with the version that runs and where it is imported from: the version of a package imported is that of its module, as
-the sources of a checkout give it."""
+the sources of a checkout give it. Its link and its authors are those of the project on GitHub."""
 
 import json
 import sys
@@ -8,6 +8,8 @@ import types
 import unittest
 from importlib import metadata
 from unittest import mock
+
+from PySide6.QtWidgets import QLabel
 
 from iplotProcessing.tools import Parser
 
@@ -73,6 +75,15 @@ class AboutTest(unittest.TestCase):
 
     def test_a_package_that_is_not_there_has_no_version_nor_path(self):
         self.assertEqual((version_of('not-a-package'), path_of('not-a-package')), ('---', '---'))
+
+    def test_bugs_and_features_are_reported_on_github_and_the_authors_are_the_organization(self):
+        about = MTAbout()
+        self.addCleanup(about.deleteLater)
+        texts = [label.text() for label in about.findChildren(QLabel)]
+
+        self.assertTrue(any('href="https://github.com/iplot-viz/mint/issues/new"' in text for text in texts))
+        self.assertFalse(any('jira' in text for text in texts))
+        self.assertIn("Authors: ITER Organization", texts)
 
 
 if __name__ == '__main__':
