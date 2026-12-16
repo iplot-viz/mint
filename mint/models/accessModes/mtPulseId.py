@@ -1,6 +1,8 @@
 # Description: Implements a data access mode with pulse id's.
 # Author: Jaswant Sai Panchumarti
 
+import math
+
 from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QPushButton, QHBoxLayout, QVBoxLayout, QFormLayout
 from PySide6.QtCore import QStringListModel, Qt
 from PySide6.QtGui import QDoubleValidator
@@ -84,21 +86,62 @@ class MTPulseId(MTGenericAccessMode):
             "t_end": self.model.stringList()[3]
         }
 
+    def set_valid_date(self, valid: bool):
+        # A valid time looks as the other fields do; an invalid one is red, with text readable on it in any palette.
+        style = "" if valid else "QLineEdit {background: red; color: black;}"
+        self.startTime.setStyleSheet(style)
+        self.endTime.setStyleSheet(style)
+
+    def set_from_pulse_seconds(self, start_sec: float, end_sec: float) -> None:
+        base = self.options[self.units.currentIndex()][0]
+        self.model.setStringList([
+            self.pulseNumber.text(),
+            self.units.currentText(),
+            self._format_pulse_time(start_sec / base),
+            self._format_pulse_time(end_sec / base),
+        ])
+        self.mapper.toFirst()
+
+    @staticmethod
+    def _format_pulse_time(value: float) -> str:
+        if not math.isfinite(value):
+            return "0"
+        if value == int(value):
+            return str(int(value))
+        return f"{value:.6g}"
+
     def from_dict(self, contents: dict):
+        unit_label = self._unit_label_from_base(contents.get("base"))
         self.mapper.model().setStringList(
             [",".join(contents.get("pulse_nb") or []),
-             contents.get("base") or 'Seconds',
+             unit_label,
              contents.get("t_start") or '',
              contents.get("t_end") or '']
         )
+        idx = self.units.findText(unit_label)
+        if idx >= 0:
+            self.units.setCurrentIndex(idx)
         super().from_dict(contents)
 
+    def _unit_label_from_base(self, base) -> str:
+        for multiplier, label in self.options:
+            if multiplier == base or str(multiplier) == str(base) or label == base:
+                return label
+        return self.options[0][1]
+
     def on_search_pulse(self):
-        self.selectPulseDialog.flag = "button"
+        self.selectPulseDialog.flag = "pulse_id"
+        self.selectPulseDialog.set_selection_mode(single=False, require_timestamps=False)
         self.selectPulseDialog.show()
         self.selectPulseDialog.activateWindow()
 
+    def pulses_in_use(self) -> list:
+        return [p.strip() for p in self.pulseNumber.text().split(',') if p.strip()]
+
     def append_pulse(self, pulses):
+        # Only process if opened from PulseId
+        if self.selectPulseDialog.flag != "pulse_id":
+            return
         cur_pulses = self.pulseNumber.text()
         pulse_set = set(cur_pulses.replace(" ", "").split(",")) if cur_pulses else set()
 

@@ -68,7 +68,7 @@
     "y": {
         "code_name": "y_expr",
         "type_name": "str",
-        "default": "${self}.data_store[1]"
+        "default": "${self}.data"
     },
     "z": {
         "code_name": "z_expr",
@@ -80,11 +80,23 @@
         "type_name": "bool",
         "default": false
     },
+    "Calibrated": {
+        "code_name": "calibrated",
+        "type_name": "bool",
+        "default": false
+    },
     "PlotType": {
         "label": "Plot type",
         "code_name": "plot_type",
         "type_name": "str",
         "default": "PlotXY"
+    },
+    "OutputDatatype": {
+        "label": "Output Datatype",
+        "code_name": "output_datatype",
+        "no_construct": true,
+        "type_name": "str",
+        "default": ""
     },
     "Status": {
         "code_name": "status_info",

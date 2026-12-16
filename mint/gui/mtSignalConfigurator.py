@@ -16,10 +16,10 @@ import sys
 import typing
 from typing import List
 
-from PySide6.QtCore import QCoreApplication, QMargins, QModelIndex, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QMargins, QModelIndex, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QContextMenuEvent, QShortcut, QKeySequence, QPalette, QGuiApplication
-from PySide6.QtWidgets import QFileDialog, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QStyle, \
-    QTabWidget, QTableView, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QMainWindow, QMenu, QMessageBox, QProgressBar, \
+    QPushButton, QStyle, QTabWidget, QTableView, QVBoxLayout, QWidget, QDialog, QTextEdit, QDialogButtonBox
 
 from iplotProcessing.common import InvalidExpression
 from iplotlib.interface.iplotSignalAdapter import Result, StatusInfo
@@ -29,14 +29,16 @@ from iplotWidgets.variableBrowser.variableBrowser import VariableBrowser
 from iplotWidgets.pulseBrowser.pulseBrowser import PulseBrowser
 from iplotWidgets.moduleImporter.moduleImporter import ModuleImporter
 from iplotWidgets.consoleWidget.consoleWidget import ConsoleWidget
+from mint.app.dirs import SIGNAL_SETS_FOLDER_KEY, remember_folder, remembered_folder
+from mint.gui.mtErrorHoverPopup import MTErrorHoverPopup
 from mint.gui.mtSignalToolBar import MTSignalsToolBar
 from mint.gui.mtFindReplace import FindReplaceDialog
 from mint.gui.views import MTDataSourcesDelegate, MTSignalItemView
-from mint.gui.views.mtDataSourcesDelegate import MTPlotTypeDelegate
+from mint.gui.views.mtDataSourcesDelegate import MTCalibratedDelegate, MTPlotTypeDelegate
 from mint.models import MTSignalsModel
+from mint.models.mtSignalsHistory import MTSignalsHistory
 from mint.models.mtSignalsModel import Waypoint
 from mint.models.utils import mtBlueprintParser as mtBp
-from mint.tools.table_parser import is_non_empty_string
 
 from iplotLogging import setupLogger
 
@@ -66,7 +68,8 @@ NEAT_VIEW = {
         "z": True,
         "Extremities": True,
         "Plot type": True,
-        "Status": True
+        "Status": True,
+        "Output Datatype": True
     },
     DA_VIEW_NAME: {
         "DS": True,
@@ -84,7 +87,8 @@ NEAT_VIEW = {
         "z": False,
         "Extremities": False,
         "Plot type": False,
-        "Status": True
+        "Status": True,
+        "Output Datatype": True
     },
     PLAYOUT_VIEW_NAME: {
         "DS": True,
@@ -102,7 +106,8 @@ NEAT_VIEW = {
         "z": False,
         "Extremities": False,
         "Plot type": True,
-        "Status": True
+        "Status": True,
+        "Output Datatype": False
     },
     PROC_VIEW_NAME: {
         "DS": True,
@@ -120,7 +125,8 @@ NEAT_VIEW = {
         "z": True,
         "Extremities": False,
         "Plot type": False,
-        "Status": True
+        "Status": True,
+        "Output Datatype": True
     }
 }
 
@@ -130,9 +136,10 @@ class RowAliasType(Enum):
     Mixed = 'MIXED'
 
 
-def _row_predicate(row: pd.Series, aliases: list, blueprint: dict) -> typing.Tuple[RowAliasType, str, Parser]:
+def _row_predicate(row: pd.Series, aliases: list, blueprint: dict) -> typing.Tuple[RowAliasType, str, Parser, set]:
     name = row[mtBp.get_column_name(blueprint, 'Variable')]
     alias = row[mtBp.get_column_name(blueprint, 'Alias')]
+    depends_on = set()
 
     is_simple = True
     p = Parser()
@@ -142,8 +149,15 @@ def _row_predicate(row: pd.Series, aliases: list, blueprint: dict) -> typing.Tup
             continue
         try:
             p.set_expression(expression)
-            # Check if the expression only uses the row's alias or 'self'
-            is_simple &= all([var == alias or var == 'self' for var in list(p.var_map.keys())])
+            # Whether the expression uses no alias of another row: 'self', the row's own alias or a value of the row
+            # as ${startTime} make it depend on no other row.
+            expr = all(var == alias or var not in aliases for var in p.var_map)
+            is_simple &= expr
+            if not expr:
+                result_dependencies = p.get_var_expression(expression)
+                for res in result_dependencies:
+                    depends_on.add(res)
+
         except InvalidExpression:
             pass
 
@@ -156,11 +170,54 @@ def _row_predicate(row: pd.Series, aliases: list, blueprint: dict) -> typing.Tup
     # True: name does not consist of any pre-defined aliases
     if p.is_valid:
         is_simple &= all([var not in aliases for var in list(p.var_map.keys())])
+        if not is_simple:
+            result_dependencies = p.get_var_expression(name)
+            for res in result_dependencies:
+                depends_on.add(res)
 
     if is_simple:
-        return RowAliasType.Simple, name, p
+        return RowAliasType.Simple, name, p, depends_on
     else:
-        return RowAliasType.Mixed, name, p
+        return RowAliasType.Mixed, name, p, depends_on
+
+
+#: The data type the variable search gives an EPICS waveform, in the 'Type' of the variables it adds.
+WAVEFORM_TYPE = 'WAVEFORM'
+#: The row of a waveform: a curve per sample along its points, which the slider goes through. Its y is the default one,
+#: written out so that the row shows the three.
+WAVEFORM_ROW = {'Plot type': 'PlotXYWithSlider', 'x': 'np.arange(np.shape(${self}.data)[-1])', 'y': '${self}.data',
+                'z': '${self}.time'}
+
+
+def rows_of_variables(df: pd.DataFrame) -> pd.DataFrame:
+    """The rows of the table for the variables of the variable search, of the data type of each in its 'Type' if
+    given: those of a waveform plot it with a slider (see WAVEFORM_ROW)."""
+    if 'Type' not in df.columns:
+        return df
+    df = df.copy()
+    waveforms = df['Type'] == WAVEFORM_TYPE
+    if waveforms.any():
+        for column, value in WAVEFORM_ROW.items():
+            if column not in df.columns:
+                df[column] = ''
+            df.loc[waveforms, column] = value
+    return df.drop(columns='Type')
+
+
+def _own_alias_message(row_number: int, row: pd.Series, alias: str, blueprint: dict) -> str:
+    """Where a row refers to its own alias, and what to write instead."""
+    reference = Parser.marker_in + alias + Parser.marker_out
+    columns = [dim for dim in ['x', 'y', 'z'] if reference in row[mtBp.get_column_name(blueprint, dim)]]
+    reasons = []
+    if columns:
+        where = f"column {columns[0]} uses" if len(columns) == 1 else \
+            f"columns {', '.join(columns[:-1])} and {columns[-1]} use"
+        reasons.append(f"{where} the row's own alias {reference}. Write ${{self}} instead to use this row's own signal.")
+    if reference in row[mtBp.get_column_name(blueprint, 'Variable')]:
+        reasons.append(f"its Variable uses the row's own alias {reference}, so the row would be defined from itself.")
+    if not reasons:
+        reasons.append(f"it uses the row's own alias {reference}.")
+    return f"Conflicted row: {row_number}, " + " Also, ".join(reasons)
 
 
 class MTSignalConfigurator(QWidget):
@@ -171,6 +228,7 @@ class MTSignalConfigurator(QWidget):
     hideProgress = Signal()
     busy = Signal()
     ready = Signal()
+    errorCellClicked = Signal(str)
 
     # add_dataframe = Signal(pd.DataFrame)
 
@@ -181,8 +239,10 @@ class MTSignalConfigurator(QWidget):
             data_sources = []
 
         self._model = MTSignalsModel(blueprint=blueprint)
+        self._history = MTSignalsHistory(self._model, self)
+        self._history.refused.connect(self.statusChanged)
 
-        self._scsv_dir = scsv_dir
+        self._scsv_dir = remembered_folder(SIGNAL_SETS_FOLDER_KEY, scsv_dir)
         self.data_sources = data_sources
         self._toolbar = MTSignalsToolBar(parent=self)
         self._toolbar.openAction.triggered.connect(self.on_import)
@@ -197,20 +257,38 @@ class MTSignalConfigurator(QWidget):
         #  MTSignalItemView(PROC_VIEW_NAME, view_type=QTreeView, parent=self)]
 
         self._ds_delegate = MTDataSourcesDelegate(data_sources, self)
-        self._pt_delegate = MTPlotTypeDelegate(["PlotXY", "PlotContour", "PlotXYWithSlider"], self)
+        self._cal_delegate = MTCalibratedDelegate(self)
+        self._pt_delegate = MTPlotTypeDelegate(
+            ["PlotXY", "PlotContour", "PlotXYWithSlider", "PlotContourWithSlider", "PlotImage"], self)
         self._tabs = QTabWidget(parent=self)
         self._tabs.setMovable(True)
 
         self.parseBtn = QPushButton("Parse", self)
         self.parseBtn.clicked.connect(self.on_parse_button_pressed)
 
+        self._error_popup = MTErrorHoverPopup(self)
+        self._error_popup.moreInfoRequested.connect(self.errorCellClicked.emit)
+        self._popup_cell_key = None
+        self._popup_pending = None
+        self._popup_show_timer = QTimer(self)
+        self._popup_show_timer.setSingleShot(True)
+        self._popup_show_timer.timeout.connect(self._show_pending_popup)
+
         for widget in self._signal_item_widgets:
             widget.set_model(self._model)
             widget.import_dict(NEAT_VIEW.get(widget.windowTitle()))
             self._tabs.addTab(widget, widget.windowTitle())
             widget.view().setItemDelegateForColumn(0, self._ds_delegate)
-            widget.view().setItemDelegateForColumn(14, self._pt_delegate)
+            widget.view().setItemDelegateForColumn(14, self._cal_delegate)
+            widget.view().setItemDelegateForColumn(15, self._pt_delegate)
             widget.view().setSortingEnabled(True)
+            # The rows selected can be dropped on the canvas, to move their signals to another plot.
+            widget.view().setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+            widget.view().setMouseTracking(True)
+            widget.view().viewport().setMouseTracking(True)
+            widget.view().viewport().installEventFilter(self)
+            widget.view().commitStarted.connect(lambda: self._history.begin('Edit'))
+            widget.view().commitFinished.connect(self._history.end)
 
         self._tabs.currentChanged.connect(self.on_current_view_changed)
         # Set menu for configure columns button.
@@ -226,7 +304,7 @@ class MTSignalConfigurator(QWidget):
 
         self.selectVarDialog = VariableBrowser()
 
-        self.selectVarDialog.cmd_finish.connect(self.append_dataframe)
+        self.selectVarDialog.cmd_finish.connect(self.add_variables)
 
         self.selectModuleDialog = ModuleImporter()
 
@@ -248,10 +326,78 @@ class MTSignalConfigurator(QWidget):
         shortcut.activated.connect(self.copy_contents_to_clipboard)
         shortcut2 = QShortcut(QKeySequence("Ctrl+V"), self)
         shortcut2.activated.connect(self.paste_contents_from_clipboard)
+        # Only while working in the table: the canvas has its own Undo and Redo.
+        for key, slot in ((QKeySequence("Ctrl+Z"), self.undo), (QKeySequence("Ctrl+Y"), self.redo)):
+            history_shortcut = QShortcut(key, self)
+            history_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            history_shortcut.activated.connect(slot)
 
     def on_current_view_changed(self, index: int):
         current_view = self.item_widgets[index]
         self._toolbar.configureColsBtn.setMenu(current_view.header_menu())
+
+    INITIAL_HOVER_DELAY_MS = 700
+    SUSTAINED_HOVER_DELAY_MS = 150
+
+    def eventFilter(self, obj, event):
+        view = self._view_for_viewport(obj)
+        if view is not None:
+            etype = event.type()
+            if etype == QEvent.MouseButtonPress:
+                # A drag starts only from selected rows, so a press elsewhere still selects by dragging.
+                view.setDragEnabled(view.selectionModel().isSelected(view.indexAt(event.position().toPoint())))
+                return False
+            if etype == QEvent.MouseMove:
+                self._handle_hover(view, event.position().toPoint(), event.globalPosition().toPoint())
+                return False
+            if etype == QEvent.Leave:
+                self._cancel_pending_popup()
+                self._error_popup.schedule_hide()
+                self._popup_cell_key = None
+                return False
+        return super().eventFilter(obj, event)
+
+    def _view_for_viewport(self, obj):
+        for widget in self._signal_item_widgets:
+            if widget.view().viewport() is obj:
+                return widget.view()
+        return None
+
+    def _handle_hover(self, view, local_pos: QPoint, global_pos: QPoint):
+        index = view.indexAt(local_pos)
+        if not index.isValid():
+            self._cancel_pending_popup()
+            self._error_popup.schedule_hide()
+            self._popup_cell_key = None
+            return
+        info = self._model.error_info_for_cell(index)
+        if info is None:
+            self._cancel_pending_popup()
+            self._error_popup.schedule_hide()
+            self._popup_cell_key = None
+            return
+        cell_key = (id(view), index.row(), index.column())
+        if cell_key == self._popup_cell_key and self._error_popup.isVisible():
+            self._error_popup.cancel_hide()
+            return
+        self._popup_cell_key = cell_key
+        self._popup_pending = (info, global_pos + QPoint(16, 18))
+        self._error_popup.cancel_hide()
+        delay = self.SUSTAINED_HOVER_DELAY_MS if self._error_popup.isVisible() else self.INITIAL_HOVER_DELAY_MS
+        self._popup_show_timer.start(delay)
+
+    def _cancel_pending_popup(self):
+        self._popup_show_timer.stop()
+        self._popup_pending = None
+
+    def _show_pending_popup(self):
+        if self._popup_pending is None:
+            return
+        info, position = self._popup_pending
+        self._error_popup.populate(info['title'], info['explanation'], info['anchor'])
+        self._error_popup.move(position)
+        self._error_popup.show()
+        self._popup_pending = None
 
     def on_parse_button_pressed(self):
         logger.debug('Build order:')
@@ -291,19 +437,27 @@ class MTSignalConfigurator(QWidget):
                 file_name = file[0] + '.scsv'
             else:
                 file_name = file[0]
-            self._scsv_dir = os.path.dirname(file_name)
+            self._picked_signal_set(file_name)
             self.export_scsv(file_name)
 
     def on_import(self):
         file = QFileDialog.getOpenFileName(self, "Open SCSV", dir=self._scsv_dir, filter='*.scsv')
         if file and file[0]:
-            self._scsv_dir = os.path.dirname(file[0])
-            self.import_scsv(file[0])
+            self._picked_signal_set(file[0])
+            with self._history.edit('Open signal set'):
+                self.import_scsv(file[0])
 
     def on_append(self):
         file = QFileDialog.getOpenFileName(self, "Append SCSV", dir=self._scsv_dir, filter='*.scsv')
         if file and file[0]:
-            self.append_scsv(file[0])
+            self._picked_signal_set(file[0])
+            with self._history.edit('Append signal set'):
+                self.append_scsv(file[0])
+
+    def _picked_signal_set(self, file_name: str):
+        """The next dialogs of a signal set, in this session and the next ones, open in the folder of `file_name`."""
+        self._scsv_dir = os.path.dirname(file_name)
+        remember_folder(SIGNAL_SETS_FOLDER_KEY, self._scsv_dir)
 
     def on_tree_view(self):
         self.selectVarDialog.show()
@@ -314,8 +468,14 @@ class MTSignalConfigurator(QWidget):
         self.selectModuleDialog.activateWindow()
 
     def append_dataframe(self, df):
+        """Add to the table the variables of the variable search, as rows that plot each as its data type asks."""
         if not df.empty:
-            self._model.append_dataframe(df)
+            self._model.append_dataframe(rows_of_variables(df))
+
+    def add_variables(self, df):
+        """The variables the variable search adds to the table."""
+        with self._history.edit('Add variables'):
+            self.append_dataframe(df)
 
     def append_pulse(self, pulses):
         current_tab_id = self._tabs.currentIndex()
@@ -323,18 +483,19 @@ class MTSignalConfigurator(QWidget):
         if not len(selected_ids):
             return
 
-        for idx in selected_ids:
-            new_idx = self._model.index(idx.row(), 7)
-            cur_pulses = self._model.data(new_idx, Qt.ItemDataRole.DisplayRole)
-            pulse_set = set(cur_pulses.replace(" ", "").split(",")) if cur_pulses else set()
-            # Check that the pulse is not already added
-            for pulse in pulses:
-                pulse_set.add(pulse)
+        with self._history.edit('Set pulse'):
+            for idx in selected_ids:
+                new_idx = self._model.index(idx.row(), 7)
+                cur_pulses = self._model.data(new_idx, Qt.ItemDataRole.DisplayRole)
+                pulse_set = set(cur_pulses.replace(" ", "").split(",")) if cur_pulses else set()
+                # Check that the pulse is not already added
+                for pulse in pulses:
+                    pulse_set.add(pulse)
 
-            final_text = ", ".join(pulse_set)
+                final_text = ", ".join(pulse_set)
 
-            # Add the pulse in the corresponding cells
-            self.set_bulk_contents(final_text, [new_idx])
+                # Add the pulse in the corresponding cells
+                self.set_bulk_contents(final_text, [new_idx])
 
     def insert_empty_rows(self, above: bool):
         current_tab_id = self._tabs.currentIndex()
@@ -342,14 +503,15 @@ class MTSignalConfigurator(QWidget):
             .selectedIndexes()  # type: List[QModelIndex()]
 
         total_rows = set(index.row() for index in selection)
-        if selection:
-            if above:
-                row_position = selection[0].row()
+        with self._history.edit('Insert rows'):
+            if selection:
+                if above:
+                    row_position = selection[0].row()
+                else:
+                    row_position = selection[-1].row() + 1
+                self._model.insertRows(row_position, len(total_rows), QModelIndex())
             else:
-                row_position = selection[-1].row() + 1
-            self._model.insertRows(row_position, len(total_rows), QModelIndex())
-        else:
-            self._model.insertRow(self._model.rowCount(QModelIndex()))
+                self._model.insertRow(self._model.rowCount(QModelIndex()))
 
     def remove_row(self):
         selected_rows = set()
@@ -357,8 +519,9 @@ class MTSignalConfigurator(QWidget):
         for idx in self._signal_item_widgets[current_tab_id].view().selectionModel().selectedIndexes():
             selected_rows.add(idx.row())
 
-        for row in sorted(selected_rows, reverse=True):
-            self._model.removeRow(row)
+        with self._history.edit('Remove rows'):
+            for row in sorted(selected_rows, reverse=True):
+                self._model.removeRow(row)
 
     def set_bulk_contents(self, text: str, indices: typing.List[QModelIndex]):
         self.busy.emit()
@@ -378,7 +541,8 @@ class MTSignalConfigurator(QWidget):
     def delete_contents(self):
         current_tab_id = self._tabs.currentIndex()
         selected_ids = self._signal_item_widgets[current_tab_id].view().selectionModel().selectedIndexes()
-        self.set_bulk_contents('', selected_ids)
+        with self._history.edit('Clear cells'):
+            self.set_bulk_contents('', selected_ids)
 
     def paste_contents_from_clipboard(self):
         current_tab_id = self._tabs.currentIndex()
@@ -396,7 +560,8 @@ class MTSignalConfigurator(QWidget):
         copy_cols = len(data[0])
         self.busy.emit()
         if len(data) == 1 and len(data[0]) == 1:
-            self.set_bulk_contents(text, selected_ids)
+            with self._history.edit('Paste'):
+                self.set_bulk_contents(text, selected_ids)
             return
 
         rows = set()
@@ -425,24 +590,29 @@ class MTSignalConfigurator(QWidget):
         top = 1 << 32
         bottom = 0
 
-        for col in range(min(columns), max(columns) + 1, copy_cols):
-            for row in range(min(rows), max(rows) + 1, copy_rows):
-                for i, line in enumerate(data):
-                    for j, value in enumerate(line):
-                        idx = self._model.createIndex(row + i, col + j)
-                        left = min(left, idx.column())
-                        right = max(right, idx.column())
-                        top = min(top, idx.row())
-                        bottom = max(bottom, idx.row())
-                        with self._model.activate_fast_mode():
-                            self._model.setData(idx, value, Qt.ItemDataRole.EditRole)
+        with self._history.edit('Paste'):
+            for col in range(min(columns), max(columns) + 1, copy_cols):
+                for row in range(min(rows), max(rows) + 1, copy_rows):
+                    for i, line in enumerate(data):
+                        for j, value in enumerate(line):
+                            idx = self._model.createIndex(row + i, col + j)
+                            left = min(left, idx.column())
+                            right = max(right, idx.column())
+                            top = min(top, idx.row())
+                            bottom = max(bottom, idx.row())
+                            with self._model.activate_fast_mode():
+                                self._model.setData(idx, value, Qt.ItemDataRole.EditRole)
 
-        self._model.dataChanged.emit(self._model.index(top, left), self._model.index(bottom, right))
+            self._model.dataChanged.emit(self._model.index(top, left), self._model.index(bottom, right))
         self.ready.emit()
 
     def copy_contents_to_clipboard(self):
         current_tab_id = self._tabs.currentIndex()
         selected_ids = self._signal_item_widgets[current_tab_id].view().selectionModel().selectedIndexes()
+        # With nothing selected the rectangularity check below passes (0 == 0)
+        # and min()/max() on the empty row set would raise.
+        if not selected_ids:
+            return
         contents = defaultdict(lambda: defaultdict(str))
         rows = set()
         columns = set()
@@ -453,8 +623,19 @@ class MTSignalConfigurator(QWidget):
             contents[row][column] = value
             columns.add(column)
             rows.add(row)
-        total_columns = max(columns) - min(columns) + 1
-        total_rows = max(rows) - min(rows) + 1
+
+        if columns:
+            cmin, cmax = min(columns), max(columns)
+            selectable_in_span = 0
+            for c in range(cmin, cmax + 1):
+                # If the column is not selectable (e.g. 'Status'), it does not count towards "rectangularity"
+                if self._model.flags(self._model.createIndex(0, c)) & Qt.ItemFlag.ItemIsSelectable:
+                    selectable_in_span += 1
+            total_columns = selectable_in_span
+        else:
+            total_columns = 0
+
+        total_rows = max(rows) - min(rows) + 1 if rows else 0
         if total_columns != len(columns) or total_rows != len(rows):
             show_popup_msg("Can't copy data", "Only rectangular selection is available")
             self.ready.emit()
@@ -476,6 +657,10 @@ class MTSignalConfigurator(QWidget):
 
         if not self._find_replace_dialog:
             self._find_replace_dialog = FindReplaceDialog(self, model=table_view)
+            # Its Replace selection is an edit of the table, which Ctrl+Z undoes.
+            replace = self._find_replace_dialog.replace_button.clicked
+            replace.disconnect(self._find_replace_dialog.replace_text)
+            replace.connect(self._replace)
             palette = table_view.palette()
             palette.setColor(QPalette.ColorRole.Highlight, palette.color(QPalette.ColorRole.Highlight))
             table_view.setPalette(palette)
@@ -485,10 +670,64 @@ class MTSignalConfigurator(QWidget):
 
         self._find_replace_dialog.show()
 
+    def _replace(self):
+        with self._history.edit('Replace'):
+            self._find_replace_dialog.replace_text()
+
+    def open_editor_mode(self):
+        current_tab_id = self._tabs.currentIndex()
+        table_view = self._signal_item_widgets[current_tab_id].view()
+        selected_ids = table_view.selectionModel().selectedIndexes()
+        if not selected_ids:
+            return
+        index = selected_ids[0]
+        model = index.model()
+        current_text = model.data(index, Qt.EditRole) or ""
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Editor mode")
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowMaximizeButtonHint)
+        dlg.setModal(False)
+
+        layout = QVBoxLayout(dlg)
+        text_edit = QTextEdit(dlg)
+        text_edit.setPlainText(current_text)
+        layout.addWidget(text_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
+            Qt.Horizontal, dlg
+        )
+        layout.addWidget(buttons)
+
+        def on_accept():
+            new_text = text_edit.toPlainText()
+            with self._history.edit('Editor mode'):
+                model.setData(index, new_text, Qt.EditRole)
+            dlg.close()
+
+        buttons.accepted.connect(on_accept)
+        buttons.rejected.connect(dlg.close)
+
+        dlg.show()
+
     def on_search_pulse(self):
         self.selectPulseDialog.flag = "table"
         self.selectPulseDialog.show()
         self.selectPulseDialog.activateWindow()
+
+    def undo(self):
+        """Ctrl+Z: undo the last edit of the table, unless a cell is being edited (its editor undoes its own typing)."""
+        if not self._editing():
+            self._history.undo()
+
+    def redo(self):
+        """Ctrl+Y: redo the last edit of the table undone, unless a cell is being edited."""
+        if not self._editing():
+            self._history.redo()
+
+    def _editing(self) -> bool:
+        return any(widget.view().state() == QAbstractItemView.State.EditingState for widget in self.item_widgets)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
@@ -509,12 +748,15 @@ class MTSignalConfigurator(QWidget):
             getattr(QStyle, "SP_DialogResetButton")), "Clear cells", self.delete_contents)
         context_menu.addAction(self.style().standardIcon(
             getattr(QStyle, "SP_FileDialogContentsView")), "Find and Replace", self.find_replace)
+        context_menu.addAction(self.style().standardIcon(
+            getattr(QStyle, "SP_FileDialogDetailedView")), "Editor mode", self.open_editor_mode)
+
         context_menu.popup(event.globalPos())
 
     def export_scsv(self, file_path=None):
         try:
             self.busy.emit()
-            df = self._model.get_dataframe().drop(labels=['Status', 'uid'], axis=1)
+            df = self._model.get_dataframe().drop(labels=['Status', 'Output Datatype', 'uid'], axis=1)
             logger.info(f"Saved signal set: {file_path}")
             return df.to_csv(file_path, index=False, sep=";")
         except Exception as e:
@@ -608,6 +850,8 @@ class MTSignalConfigurator(QWidget):
         # 2. Model
         self._model.import_dict(input_dict.get('model') or input_dict)
         self.resize_views_to_contents()
+        # Ctrl+Z does not go back to the table of the workspace open before.
+        self._history.clear()
 
     def export_json(self):
         return json.dumps(self.export_dict())
@@ -642,14 +886,15 @@ class MTSignalConfigurator(QWidget):
 
         error_msgs = []
         graph = defaultdict(list)
-        status_col_idx = self.model.columnCount(QModelIndex()) - 1
+        column_names = list(mtBp.get_column_names(self._model.blueprint))
+        status_col_idx = column_names.index("Status")
         with self._model.activate_fast_mode():
             for idx, row in df.iterrows():
                 logger.debug(f"Row: {idx}")
                 model_idx = self.model.createIndex(idx, status_col_idx)
-                row_type, name, p = _row_predicate(row, aliases, self._model.blueprint)
+                row_type, name, p, depends_on = _row_predicate(row, aliases, self._model.blueprint)
 
-                for var_name in p.var_map.keys():
+                for var_name in depends_on:
                     if var_name in duplicates:
                         sinfo = StatusInfo()
                         sinfo.result = Result.INVALID
@@ -668,13 +913,13 @@ class MTSignalConfigurator(QWidget):
                         continue
 
                     logger.debug(f"Is a mixed alias")
-                    for k in p.var_map.keys():
+                    for k in depends_on:
                         try:
                             alias_idx = aliases.index(k)
                             if alias_idx == idx:
                                 sinfo = StatusInfo()
                                 sinfo.result = Result.INVALID
-                                sinfo.msg = f"Conflicted row: {idx + 1} , '{aliases[idx]}' short circuit in '{name}'"
+                                sinfo.msg = _own_alias_message(idx + 1, row, aliases[idx], self._model.blueprint)
                                 error_msgs.append(sinfo.msg)
                                 self.model.setData(model_idx, str(sinfo), Qt.ItemDataRole.DisplayRole)
                                 break
@@ -743,8 +988,8 @@ class MTSignalConfigurator(QWidget):
             if group["Stack"].values[0].count(".") > 1 and not all(types == 'PlotXY'):
                 return True
 
-            # Rule #2: A PlotContour stack cannot contain more than one signal
-            if all(types == 'PlotContour') and len(types) > 1:
+            # Rule #2: A PlotContour or PlotContourWithSlider stack cannot contain more than one signal
+            if (all(types == 'PlotContour') or all(types == 'PlotContourWithSlider')) and len(types) > 1:
                 return True
 
             # Rule #3: Mixing different plot types in the same stack is not allowed

@@ -24,8 +24,28 @@ class MTGenericAccessMode(QObject):
     def get_supported_modes():
         return [MTGenericAccessMode.TIME_RANGE, MTGenericAccessMode.PULSE_NUMBER, MTGenericAccessMode.RELATIVE_TIME]
 
+    @staticmethod
+    def meta():
+        # (mode, label, tooltip). Mirrors label()/tooltip() but avoids
+        # needing a QObject instance — consumed by build_manual.py to
+        # render the access-modes reference table.
+        return [
+            (MTGenericAccessMode.TIME_RANGE, "Time range",
+             "Select data by time range"),
+            (MTGenericAccessMode.PULSE_NUMBER, "Pulse Id",
+             "Select data by pulse/run (ITER:PCS/123) or IMAS URI "
+             "(imas:hdf5?path=/path/to/data/entry). Separate several pulses "
+             "with commas"),
+            (MTGenericAccessMode.RELATIVE_TIME, "Relative",
+             "Select data by relative time to now"),
+        ]
+
     def properties(self):
         return {}
+
+    def pulses_in_use(self) -> list:
+        """Pulse identifiers this mode currently feeds to the canvas."""
+        return []
 
     def label(self) -> str:
         if self.mode == MTGenericAccessMode.PULSE_NUMBER:
@@ -37,8 +57,8 @@ class MTGenericAccessMode(QObject):
 
     def tooltip(self) -> str:
         if self.mode == MTGenericAccessMode.PULSE_NUMBER:
-            return "Select data by pulse/run (ITER:PCS/123) or IMAS URI (imas:hdf5?path=/path/to/data/entry). In " \
-                   "case of multiple pulse id, the separator used is coma"
+            return "Select data by pulse/run (ITER:PCS/123) or IMAS URI (imas:hdf5?path=/path/to/data/entry). " \
+                   "Separate several pulses with commas"
         elif self.mode == MTGenericAccessMode.RELATIVE_TIME:
             return "Select data by relative time to now"
         elif self.mode == MTGenericAccessMode.TIME_RANGE:

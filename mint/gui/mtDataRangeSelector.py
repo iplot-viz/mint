@@ -23,6 +23,7 @@ logger = setupLogger.get_logger(__name__)
 
 class MTDataRangeSelector(QWidget):
     modeChanged = Signal()
+    pulsesChanged = Signal()
     cancelRefresh = Signal()
     refreshActivate = Signal()
     refreshDeactivate = Signal()
@@ -68,9 +69,23 @@ class MTDataRangeSelector(QWidget):
         self.refreshActivate.connect(partial(self.accessModes[2].cancelButton.setDisabled, False))
         self.refreshDeactivate.connect(partial(self.accessModes[2].cancelButton.setDisabled, True))
 
+        # Whatever changes the pulses feeding the canvas: the mode, the pulse
+        # list, or the pulse a time range was taken from.
+        self.modeChanged.connect(self.pulsesChanged.emit)
+        self.accessModes[0].pulseUsed.textChanged.connect(lambda *_: self.pulsesChanged.emit())
+        self.accessModes[1].pulseNumber.textChanged.connect(lambda *_: self.pulsesChanged.emit())
+
     def export_dict(self) -> dict:
         item = self.accessModes[self.stack.currentIndex()]
         return item.to_dict()
+
+    def force_apply_canvas_range_ns(self, start_ns: int, end_ns: int) -> None:
+        self.accessModes[0].set_from_ns(start_ns, end_ns)
+        if self.stack.currentIndex() != 0:
+            self.radioGroup.layout().itemAt(0).widget().click()
+
+    def apply_canvas_range_pulse_seconds(self, start_sec: float, end_sec: float) -> None:
+        self.accessModes[1].set_from_pulse_seconds(start_sec, end_sec)
 
     def import_dict(self, input_dict: dict):
         # older versions of MINT did not set the appropriate mode in the workspace.
@@ -88,11 +103,14 @@ class MTDataRangeSelector(QWidget):
         item = self.accessModes[self.stack.currentIndex()]
         item.from_dict(input_dict)
 
+        # Always clear the pulse reference in Time Range mode
+        self.accessModes[0].pulseUsed.setText("")
+
     def select_page(self, page_id: int):
         self.stack.setCurrentIndex(page_id)
         self.modeChanged.emit()
         # Emit cancelRefresh if we are leaving relative mode
-        if self.accessModes[self.stack.currentIndex()].mode == MTGenericAccessMode.RELATIVE_TIME:
+        if self.accessModes[self.stack.currentIndex()].mode != MTGenericAccessMode.RELATIVE_TIME:
             self.cancelRefresh.emit()
             logger.info("Canvas auto-refresh cancelled (left relative mode)")
 
@@ -100,11 +118,21 @@ class MTDataRangeSelector(QWidget):
         mode = self.accessModes[self.stack.currentIndex()].mode
         return mode in [MTGenericAccessMode.TIME_RANGE, MTGenericAccessMode.RELATIVE_TIME]
 
-    def get_pulse_number(self) -> List[int]:
+    def is_x_axis_pulse_relative(self) -> bool:
+        return self.accessModes[self.stack.currentIndex()].mode == MTGenericAccessMode.PULSE_NUMBER
+
+    def is_relative_time(self) -> bool:
+        return self.accessModes[self.stack.currentIndex()].mode == MTGenericAccessMode.RELATIVE_TIME
+
+    def get_pulse_number(self) -> List[str]:
         """Extracts pulse numbers if present in time_model """
         model = self.accessModes[self.stack.currentIndex()]
         if model.mode == MTGenericAccessMode.PULSE_NUMBER:
             return model.properties().get("pulse_nb")
+
+    def get_pulses_in_use(self) -> List[str]:
+        """Pulses the current mode feeds to the canvas (none for relative time)."""
+        return self.accessModes[self.stack.currentIndex()].pulses_in_use()
 
     @staticmethod
     def get_time_now() -> int:

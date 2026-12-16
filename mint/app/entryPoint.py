@@ -19,18 +19,20 @@ def run_app(q_app: QApplication, args=None):
     from PySide6.QtWidgets import QLabel
 
     from iplotlib.core import Canvas
+    from iplotlib.core.display import DisplayScale, screen_pixel_width
+    import iplotlib.data_access as iplot_data_access
     from iplotlib.interface.iplotSignalAdapter import AccessHelper
     from iplotDataAccess.appDataAccess import AppDataAccess
     import iplotLogging.setupLogger as SetupLog
 
+    from mint.app.createApp import data_access_workers
     from mint.models import MTGenericAccessMode
     from mint.models.utils import mtBlueprintParser
-    from mint.gui.mtMainWindow import MTMainWindow
+    from mint.gui.mtMainWindow import MTMainWindow, apply_remembered_layout
     from mint.tools.icon_loader import create_pxmap
     from mint.app.dirs import DEFAULT_DATA_DIR
-    from importlib import metadata
-
-    iplotlib_version = metadata.version('iplotlib')
+    # The code that runs, not the metadata of an install: a checkout may carry an old egg-info.
+    from iplotlib import __version__ as iplotlib_version
 
     logger = SetupLog.get_logger(__name__)
 
@@ -47,10 +49,21 @@ def run_app(q_app: QApplication, args=None):
 
                 mpl_canvas = MatplotlibParser()
                 mpl_canvas.export_image(canvas_filename, canvas=canvas_exported, **kwargs)
+            elif impl.lower() == "pyqt":
+                from iplotlib.impl.pyqtgraph.pyQtGraphCanvas import PyQtGraphParser
+
+                pg_canvas = PyQtGraphParser()
+                pg_canvas.export_image(canvas_filename, canvas=canvas_exported, **kwargs)
         except FileNotFoundError:
             logger.error(f"Unable to open file: {canvas_filename}")
 
     logger.info("Running version {} iplotlib version {}".format(q_app.applicationVersion(), iplotlib_version))
+    # Recorded on every start: the first question about a rendering complaint is
+    # which screen metrics were seen and which scaling rule fired.
+    logger.info("Display: {}".format(DisplayScale.instance().describe()))
+    if getattr(args, 'display_info', False):
+        from iplotlib.core.display import print_display_info
+        return print_display_info()
     if not AppDataAccess.initialize():
         logger.error("no data sources found, exiting")
         sys.exit(-1)
@@ -64,11 +77,12 @@ def run_app(q_app: QApplication, args=None):
     #########################################################################
     # 2. Plot canvas
     canvas = Canvas()
+    apply_remembered_layout(canvas)
 
     #########################################################################
     # 3. Prepare model for data range
     t_now = datetime.utcnow().isoformat(timespec='seconds')
-    t_now_delta_seven_d = datetime.utcnow() - timedelta(days=7)
+    t_now_delta_seven_d = datetime.utcnow() - timedelta(minutes=5)
 
     time_model = {
         "range": {
@@ -86,13 +100,26 @@ def run_app(q_app: QApplication, args=None):
         blueprint = mtBlueprintParser.DEFAULT_BLUEPRINT
 
     logger.debug(f"Detected {len(QGuiApplication.screens())} screen (s)")
-    max_width = 0
-    for screen in QGuiApplication.screens():
-        max_width = max(screen.geometry().width(), max_width)
+    # Physical pixels, not device-independent ones: QScreen.geometry() reports
+    # 1920 for a 4K panel at 200%, which asked for half the samples the
+    # hardware can actually resolve.
+    max_width = screen_pixel_width()
     logger.debug(f"Detected max screen width: {max_width}")
     AccessHelper.num_samples = max_width
     AccessHelper.num_samples_override = args.use_fallback_samples
     logger.info(f"Fallback dec_samples : {AccessHelper.num_samples}")
+
+    access_pool = getattr(iplot_data_access, 'AccessPool', None)
+    if access_pool is None:
+        logger.info(f"iplotlib {iplotlib_version} reads the data in the GUI thread")
+    workers = data_access_workers() if access_pool is not None else 0
+    if workers:
+        # The workers start once the table holds a signal of their data sources (see MTMainWindow).
+        AccessHelper.pool = access_pool(workers)
+        q_app.aboutToQuit.connect(AccessHelper.pool.shutdown)
+        logger.info(f"Data is read in {workers} background thread{'s' if workers > 1 else ''}")
+    elif access_pool is not None:
+        logger.info("Data is read in the GUI thread")
 
     data_sources = AccessHelper.da.get_connected_data_source_names()
 
@@ -120,8 +147,14 @@ def run_app(q_app: QApplication, args=None):
         main_win.import_json(workspace_file)
 
         if args.image_file:
+            # The import draws the plots as their data arrive.
+            main_win.wait_until_drawn()
             export_to_file(canvas_impl, main_win.canvas, args.image_file, dpi=args.export_dpi,
-                           width=args.export_width, height=args.export_height)
+                           width=args.export_width, height=args.export_height,
+                           autoscale=args.export_autoscale)
+            # Without aboutToQuit, nothing else stops the workers.
+            if getattr(AccessHelper, 'pool', None) is not None:
+                AccessHelper.pool.shutdown()
             exit(0)
 
     main_win.show()
